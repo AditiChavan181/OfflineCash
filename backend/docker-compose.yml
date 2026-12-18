@@ -1,0 +1,37 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: offlinecash-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: offlinecash
+      POSTGRES_USER: offlinecash
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-offlinecash_dev_password}
+    ports:
+      - "5432:5432"
+    volumes:
+      - offlinecash_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U offlinecash -d offlinecash"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    build:
+      context: ..
+      dockerfile: backend/Dockerfile
+    container_name: offlinecash-backend
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      OFFLINECASH_DATABASE_URL: postgresql+psycopg://offlinecash:${POSTGRES_PASSWORD:-offlinecash_dev_password}@postgres:5432/offlinecash
+    ports:
+      - "8000:8000"
+    profiles: ["full"]
+
+volumes:
+  offlinecash_pgdata:
