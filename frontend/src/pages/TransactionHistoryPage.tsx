@@ -1,0 +1,138 @@
+import { useMemo, useState } from 'react';
+import { Clock, Search } from 'lucide-react';
+import { EmptyState } from '../components/common/EmptyState';
+import { TransactionListItem } from '../components/transactions/TransactionListItem';
+import { TransactionTable } from '../components/transactions/TransactionTable';
+import { useWallet } from '../state/WalletContext';
+import { TransactionDirection, TransactionStatus } from '../types';
+import { formatStatusLabel } from '../utils/format';
+
+const ALL_STATUSES = Object.values(TransactionStatus);
+
+export function TransactionHistoryPage() {
+  const { transactions, openTransactionDetail } = useWallet();
+  const [search, setSearch] = useState('');
+  const [directionFilter, setDirectionFilter] = useState<'ALL' | TransactionDirection>('ALL');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | TransactionStatus>('ALL');
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return transactions.filter((tx) => {
+      if (directionFilter !== 'ALL' && tx.direction !== directionFilter) return false;
+      if (statusFilter !== 'ALL' && tx.status !== statusFilter) return false;
+      if (!q) return true;
+      return (
+        tx.transaction_id.toLowerCase().includes(q) ||
+        tx.sender_wallet_id.toLowerCase().includes(q) ||
+        tx.receiver_wallet_id.toLowerCase().includes(q) ||
+        (tx.description ?? '').toLowerCase().includes(q)
+      );
+    });
+  }, [transactions, search, directionFilter, statusFilter]);
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      <section className="oc-card">
+        <div className="oc-card-header">
+          <h2 className="oc-card-title">
+            <Clock size={18} color="var(--oc-purple-700)" />
+            Transaction Ledger ({filtered.length})
+          </h2>
+        </div>
+
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
+            gap: 12,
+          }}
+        >
+          <div className="oc-field">
+            <label className="oc-label" htmlFor="tx-search">
+              Search
+            </label>
+            <div style={{ position: 'relative' }}>
+              <Search
+                size={16}
+                color="var(--oc-text-muted)"
+                style={{ position: 'absolute', left: 12, top: 14, pointerEvents: 'none' }}
+              />
+              <input
+                id="tx-search"
+                className="oc-input"
+                style={{ paddingLeft: 36 }}
+                type="search"
+                placeholder="Wallet ID, Tx ID, note..."
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+            </div>
+          </div>
+
+          <div className="oc-field">
+            <label className="oc-label" htmlFor="tx-direction">
+              Direction
+            </label>
+            <select
+              id="tx-direction"
+              className="oc-select"
+              value={directionFilter}
+              onChange={(e) =>
+                setDirectionFilter(e.target.value as 'ALL' | TransactionDirection)
+              }
+            >
+              <option value="ALL">All Directions</option>
+              <option value={TransactionDirection.OUTGOING}>Outgoing</option>
+              <option value={TransactionDirection.INCOMING}>Incoming</option>
+            </select>
+          </div>
+
+          <div className="oc-field">
+            <label className="oc-label" htmlFor="tx-status">
+              Status
+            </label>
+            <select
+              id="tx-status"
+              className="oc-select"
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value as 'ALL' | TransactionStatus)}
+            >
+              <option value="ALL">All Statuses</option>
+              {ALL_STATUSES.map((status) => (
+                <option key={status} value={status}>
+                  {formatStatusLabel(status)}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+      </section>
+
+      {filtered.length === 0 ? (
+        <EmptyState
+          icon={<Search size={22} />}
+          title="No matching transactions"
+          description="Try clearing your search or status filter."
+        />
+      ) : (
+        <>
+          <div className="oc-mobile-only">
+            <div className="oc-tx-list">
+              {filtered.map((tx) => (
+                <TransactionListItem
+                  key={tx.transaction_id}
+                  tx={tx}
+                  onSelect={openTransactionDetail}
+                />
+              ))}
+            </div>
+          </div>
+
+          <section className="oc-card oc-desktop-only">
+            <TransactionTable transactions={filtered} onSelect={openTransactionDetail} />
+          </section>
+        </>
+      )}
+    </div>
+  );
+}
