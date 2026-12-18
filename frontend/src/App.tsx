@@ -1,5 +1,7 @@
+import { LoadingState } from './components/common/EmptyState';
 import { AppShell } from './components/layout/AppShell';
 import { TransactionDetailModal } from './components/transactions/TransactionDetailModal';
+import { AuthPage } from './pages/AuthPage';
 import { HomeDashboardPage } from './pages/HomeDashboardPage';
 import { OfflineWalletPage } from './pages/OfflineWalletPage';
 import { ProfileSettingsPage } from './pages/ProfileSettingsPage';
@@ -43,12 +45,32 @@ function ScreenRouter() {
   );
 }
 
+function AuthenticatedShell() {
+  const { isHttpMode, isAuthenticated, loading } = useWallet();
+
+  if (isHttpMode && loading) {
+    return (
+      <div style={{ padding: 32 }}>
+        <LoadingState message="Restoring OfflineCash session..." />
+      </div>
+    );
+  }
+
+  if (isHttpMode && !isAuthenticated) {
+    return <AuthPage />;
+  }
+
+  return (
+    <AppShell>
+      <ScreenRouter />
+    </AppShell>
+  );
+}
+
 export function App({ serviceOverride }: { serviceOverride?: OfflineCashService }) {
   return (
     <WalletProvider serviceOverride={serviceOverride}>
-      <AppShell>
-        <ScreenRouter />
-      </AppShell>
+      <AuthenticatedShell />
     </WalletProvider>
   );
 }

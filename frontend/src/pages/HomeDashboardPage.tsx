@@ -3,6 +3,7 @@ import {
   ArrowUpRight,
   ChevronRight,
   Clock,
+  Landmark,
   QrCode,
   RefreshCw,
   ShieldCheck,
@@ -14,11 +15,15 @@ import { StatusBadge } from '../components/common/StatusBadge';
 import { TransactionListItem } from '../components/transactions/TransactionListItem';
 import { useWallet } from '../state/WalletContext';
 import { formatRelativeTime, getGreeting } from '../utils/format';
-import { formatCurrency } from '../utils/money';
+import { formatCurrency, fromMinorUnits } from '../utils/money';
 
 export function HomeDashboardPage() {
   const {
     wallet,
+    isHttpMode,
+    authUser,
+    backendBalance,
+    localDeviceBinding,
     transactions,
     syncStatus,
     loading,
@@ -38,12 +43,14 @@ export function HomeDashboardPage() {
       <EmptyState
         icon={<Wallet size={24} />}
         title="Wallet unavailable"
-        description="Unable to load local wallet state. Check Profile & Settings or reset prototype data."
+        description="Unable to load local wallet state. Check Profile & Settings or ensure the Local Wallet Agent is running."
       />
     );
   }
 
   const recentTransactions = transactions.slice(0, 5);
+  const displayOwner = authUser?.full_name ?? wallet.owner_id ?? 'OfflineCash User';
+  const displayDeviceId = localDeviceBinding?.device_id ?? wallet.device_id ?? 'Unbound';
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
@@ -51,7 +58,7 @@ export function HomeDashboardPage() {
       <div className="oc-card-header" style={{ marginBottom: 0 }}>
         <div>
           <div style={{ fontSize: '0.82rem', color: 'var(--oc-text-muted)', fontWeight: 500 }}>
-            {getGreeting()}, {wallet.owner_id ?? 'OfflineCash User'}
+            {getGreeting()}, {displayOwner}
           </div>
           <div style={{ fontSize: '1.15rem', fontWeight: 700 }}>{wallet.wallet_id}</div>
         </div>
@@ -61,7 +68,7 @@ export function HomeDashboardPage() {
           onClick={() => navigate('profile')}
         >
           <ShieldCheck size={15} />
-          <span>Device: {wallet.device_id ?? 'Unbound'}</span>
+          <span>Device: {displayDeviceId}</span>
         </button>
       </div>
 
@@ -76,7 +83,7 @@ export function HomeDashboardPage() {
               {formatCurrency(wallet.available_offline_balance, wallet.currency)}
             </div>
             <div style={{ fontSize: '0.78rem', opacity: 0.85 }}>
-              Spendable immediately via QR offline voucher · Status:{' '}
+              Spendable immediately via QR / SMS offline voucher · Status:{' '}
               <strong>{wallet.status}</strong>
             </div>
           </div>
@@ -105,6 +112,48 @@ export function HomeDashboardPage() {
         </div>
       </section>
 
+      {/* Authoritative Backend Ledger Summary (HTTP Mode) */}
+      {isHttpMode && backendBalance && (
+        <section className="oc-card" aria-label="Authoritative backend balance">
+          <div className="oc-card-header">
+            <h2 className="oc-card-title">
+              <Landmark size={18} color="var(--oc-purple-700)" />
+              Authoritative Backend Ledger
+            </h2>
+            <span className="oc-badge oc-badge-success">Source of Truth</span>
+          </div>
+          <div className="oc-stat-grid">
+            <div className="oc-stat-tile">
+              <div className="oc-stat-label">Backend Available</div>
+              <div className="oc-stat-value">
+                {formatCurrency(
+                  fromMinorUnits(backendBalance.available_minor),
+                  backendBalance.currency
+                )}
+              </div>
+            </div>
+            <div className="oc-stat-tile">
+              <div className="oc-stat-label">Backend Reserved (Offline)</div>
+              <div className="oc-stat-value">
+                {formatCurrency(
+                  fromMinorUnits(backendBalance.reserved_minor),
+                  backendBalance.currency
+                )}
+              </div>
+            </div>
+            <div className="oc-stat-tile">
+              <div className="oc-stat-label">Total Ledger Balance</div>
+              <div className="oc-stat-value">
+                {formatCurrency(
+                  fromMinorUnits(backendBalance.ledger_balance_minor),
+                  backendBalance.currency
+                )}
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
+
       {/* PhonePe-inspired Quick Actions */}
       <section aria-label="Quick payment actions">
         <div className="oc-quick-grid">
@@ -112,7 +161,7 @@ export function HomeDashboardPage() {
             <span className="oc-quick-icon">
               <QrCode size={21} />
             </span>
-            <span>Scan QR</span>
+            <span>Scan QR / SMS</span>
           </button>
 
           <button type="button" className="oc-quick-btn" onClick={() => navigate('send')}>

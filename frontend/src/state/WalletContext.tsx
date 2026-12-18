@@ -8,16 +8,24 @@ import {
   type ReactNode,
 } from 'react';
 import {
+  HttpOfflineCashAdapter,
   MockOfflineCashAdapter,
   createOfflineCashService,
   type OfflineCashService,
 } from '../services';
-import type {
+import {
+  TransportChannel,
+  type AuthUser,
+  BackendWallet,
+  BackendWalletBalance,
+  BackendWalletHistoryItem,
   CreateOutgoingTransactionRequest,
   DeviceAttestationResponse,
   DeviceRecord,
   IncomingTransactionResult,
   IncomingTransportPayload,
+  LinkedBankAccount,
+  LocalDeviceBinding,
   OfflineAllowance,
   OutgoingTransactionResult,
   OutgoingTransportEnvelope,
@@ -28,7 +36,6 @@ import type {
   SyncStatusSummary,
   TransactionDetail,
   TransactionRecord,
-  TransportChannel,
   WalletState,
 } from '../types';
 import type { DecimalString } from '../types/wallet';
@@ -53,6 +60,9 @@ export const DEFAULT_WALLET_ID = 'WALLET_DEMO_USER';
 
 interface WalletContextValue {
   service: OfflineCashService;
+  isHttpMode: boolean;
+  isAuthenticated: boolean;
+  authUser: AuthUser | null;
   walletId: string;
   activeScreen: AppScreen;
   navigate: (screen: AppScreen, options?: { sendPrefill?: SendPrefill | null }) => void;
@@ -65,6 +75,12 @@ interface WalletContextValue {
   isEffectivelyOnline: boolean;
 
   wallet: WalletState | null;
+  backendWallets: BackendWallet[];
+  backendBalance: BackendWalletBalance | null;
+  backendHistory: BackendWalletHistoryItem[];
+  bankAccounts: LinkedBankAccount[];
+  localDeviceBinding: LocalDeviceBinding | null;
+
   allowances: OfflineAllowance[];
   transactions: TransactionRecord[];
   pendingTransactions: TransactionRecord[];
@@ -84,20 +100,50 @@ interface WalletContextValue {
   closeTransactionDetail: () => void;
   loadTransactionDetail: (txId: string) => Promise<TransactionDetail>;
 
+  login: (email: string, password: string) => Promise<void>;
+  register: (params: {
+    email: string;
+    full_name: string;
+    password: string;
+    phone?: string | null;
+    role?: 'USER' | 'MERCHANT';
+  }) => Promise<void>;
+  logout: () => Promise<void>;
+
   refreshAll: () => Promise<void>;
   sendPayment: (req: CreateOutgoingTransactionRequest) => Promise<OutgoingTransactionResult>;
   prepareEnvelope: (
     txId: string,
     channel?: TransportChannel
   ) => Promise<OutgoingTransportEnvelope>;
+  getSmsPayload: (txId: string) => Promise<string>;
   ingestIncomingPayload: (payload: IncomingTransportPayload) => Promise<IncomingTransactionResult>;
   confirmIncoming: (txId: string) => Promise<TransactionRecord>;
   rejectIncoming: (txId: string, reason?: string) => Promise<TransactionRecord>;
   addSimulatedAllowance: (amount: DecimalString) => Promise<OfflineAllowance>;
+  reserveAuthorisedAllowance: (
+    maxTotalMinor: number,
+    maxTxMinor: number,
+    ttlSeconds?: number
+  ) => Promise<OfflineAllowance>;
+  syncAllowances: () => Promise<OfflineAllowance[]>;
+  provisionLocalDevice: (deviceId?: string) => Promise<DeviceRecord>;
+  linkAndDepositBank: (params: {
+    bank_name: string;
+    account_number_last4: string;
+    routing_code: string;
+    amount_minor: number;
+  }) => Promise<void>;
+  depositToBankAccount: (linkedBankAccountId: string, amountMinor: number) => Promise<void>;
+  sendOnlineTransfer: (recipientWalletId: string, amountMinor: number, note?: string) => Promise<void>;
   synchronizeNow: () => Promise<SyncBatchResponse | null>;
   recoverNow: () => Promise<RecoveryReport>;
   registerDevice: (req: RegisterDeviceRequest) => Promise<DeviceRecord>;
-  attestDevice: (deviceId: string, fingerprintHash: string, isTampered?: boolean) => Promise<DeviceRecord>;
+  attestDevice: (
+    deviceId: string,
+    fingerprintHash: string,
+    isTampered?: boolean
+  ) => Promise<DeviceRecord>;
   resetDemoState: () => Promise<void>;
 }
 
@@ -106,7 +152,7 @@ const WalletContext = createContext<WalletContextValue | null>(null);
 export function WalletProvider({
   children,
   serviceOverride,
-  walletId = DEFAULT_WALLET_ID,
+  walletId: initialWalletId = DEFAULT_WALLET_ID,
 }: {
   children: ReactNode;
   serviceOverride?: OfflineCashService;
@@ -116,6 +162,16 @@ export function WalletProvider({
     () => serviceOverride ?? createOfflineCashService(),
     [serviceOverride]
   );
+  const httpAdapter = service instanceof HttpOfflineCashAdapter ? service : null;
+  const isHttpMode = httpAdapter !== null;
+
+  const [walletId, setWalletId] = useState<string>(initialWalletId);
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [backendWallets, setBackendWallets] = useState<BackendWallet[]>([]);
+  const [backendBalance, setBackendBalance] = useState<BackendWalletBalance | null>(null);
+  const [backendHistory, setBackendHistory] = useState<BackendWalletHistoryItem[]>([]);
+  const [bankAccounts, setBankAccounts] = useState<LinkedBankAccount[]>([]);
+  const [localDeviceBinding, setLocalDeviceBinding] = useState<LocalDeviceBinding | null>(null);
 
   const [activeScreen, setActiveScreen] = useState<AppScreen>('home');
   const [sendPrefill, setSendPrefill] = useState<SendPrefill | null>(null);
@@ -152,17 +208,17 @@ export function WalletProvider({
   }, []);
 
   const isEffectivelyOnline = browserOnline && !simulatedOffline;
+  const isAuthenticated = !isHttpMode || authUser !== null;
 
-  const refreshAll = useCallback(async () => {
-    setError(null);
-    try {
+  const refreshWalletData = useCallback(
+    async (targetWalletId: string) => {
       const [w, a, txs, pending, queue, sync] = await Promise.all([
-        service.getWalletState(walletId),
-        service.listAllowances(walletId),
-        service.getTransactionHistory(walletId),
-        service.getPendingTransactions(walletId),
-        service.getQueueItems(walletId),
-        service.getSyncStatus(walletId),
+        service.getWalletState(targetWalletId),
+        service.listAllowances(targetWalletId),
+        service.getTransactionHistory(targetWalletId),
+        service.getPendingTransactions(targetWalletId),
+        service.getQueueItems(targetWalletId),
+        service.getSyncStatus(targetWalletId),
       ]);
       setWallet(w);
       setAllowances(a);
@@ -170,16 +226,97 @@ export function WalletProvider({
       setPendingTransactions(pending);
       setQueueItems(queue);
       setSyncStatus(sync);
+
+      if (httpAdapter) {
+        const localDev = await httpAdapter.getLocalDevice(targetWalletId).catch(() => null);
+        setLocalDeviceBinding(localDev);
+
+        if (isEffectivelyOnline && httpAdapter.hasSessionTokens()) {
+          const [bal, hist, banks] = await Promise.all([
+            httpAdapter.getBackendBalance(targetWalletId).catch(() => null),
+            httpAdapter.getBackendHistory(targetWalletId).catch(() => []),
+            httpAdapter.listBankAccounts().catch(() => []),
+          ]);
+          if (bal) setBackendBalance(bal);
+          setBackendHistory(hist);
+          setBankAccounts(banks);
+        }
+      }
+    },
+    [httpAdapter, isEffectivelyOnline, service]
+  );
+
+  const bootstrapHttpSession = useCallback(async () => {
+    if (!httpAdapter) return;
+    setLoading(true);
+    setError(null);
+    if (!httpAdapter.hasSessionTokens()) {
+      setAuthUser(null);
+      setLoading(false);
+      return;
+    }
+    try {
+      const me = await httpAdapter.getMe();
+      setAuthUser(me);
+      await httpAdapter.bindWalletAgentSession().catch(() => {});
+
+      let walletsList = await httpAdapter.listBackendWallets();
+      if (walletsList.length === 0) {
+        const created = await httpAdapter.createBackendWallet('INR');
+        walletsList = [created];
+      }
+      setBackendWallets(walletsList);
+
+      const primary = walletsList[0]!;
+      setWalletId(primary.id);
+
+      // Ensure local WalletEngine has the matching wallet initialized
+      await httpAdapter.createWallet({
+        wallet_id: primary.id,
+        currency: primary.currency,
+        owner_id: me.full_name || me.email,
+      });
+
+      // Auto-provision an Ed25519 device key inside the local Wallet Agent if none exists
+      const existingBinding = await httpAdapter.getLocalDevice(primary.id).catch(() => null);
+      if (!existingBinding) {
+        const provisioned = await httpAdapter.provisionLocalDevice(primary.id).catch(() => null);
+        if (provisioned) {
+          setSessionDevice(provisioned);
+        }
+      }
+
+      await refreshWalletData(primary.id);
+    } catch (err) {
+      setAuthUser(null);
+      setError(err instanceof Error ? err.message : 'Unable to restore session.');
+    } finally {
+      setLoading(false);
+    }
+  }, [httpAdapter, refreshWalletData]);
+
+  const refreshAll = useCallback(async () => {
+    if (isHttpMode && !authUser) {
+      return;
+    }
+    setError(null);
+    try {
+      await refreshWalletData(walletId);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load wallet state.');
     } finally {
       setLoading(false);
     }
-  }, [service, walletId]);
+  }, [authUser, isHttpMode, refreshWalletData, walletId]);
 
   useEffect(() => {
-    void refreshAll();
-  }, [refreshAll]);
+    if (isHttpMode) {
+      void bootstrapHttpSession();
+    } else {
+      void refreshAll();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isHttpMode]);
 
   const navigate = useCallback(
     (screen: AppScreen, options?: { sendPrefill?: SendPrefill | null }) => {
@@ -211,6 +348,66 @@ export function WalletProvider({
     [refreshAll]
   );
 
+  const login = useCallback(
+    async (email: string, password: string) => {
+      if (!httpAdapter) return;
+      setBusyAction('auth');
+      setError(null);
+      try {
+        await httpAdapter.login(email, password);
+        await bootstrapHttpSession();
+      } finally {
+        setBusyAction(null);
+      }
+    },
+    [bootstrapHttpSession, httpAdapter]
+  );
+
+  const register = useCallback(
+    async (params: {
+      email: string;
+      full_name: string;
+      password: string;
+      phone?: string | null;
+      role?: 'USER' | 'MERCHANT';
+    }) => {
+      if (!httpAdapter) return;
+      setBusyAction('auth');
+      setError(null);
+      try {
+        await httpAdapter.register(params);
+        await bootstrapHttpSession();
+      } finally {
+        setBusyAction(null);
+      }
+    },
+    [bootstrapHttpSession, httpAdapter]
+  );
+
+  const logout = useCallback(async () => {
+    if (!httpAdapter) return;
+    setBusyAction('auth');
+    try {
+      await httpAdapter.logout();
+      setAuthUser(null);
+      setWallet(null);
+      setBackendBalance(null);
+      setBackendWallets([]);
+      setBackendHistory([]);
+      setBankAccounts([]);
+      setAllowances([]);
+      setTransactions([]);
+      setPendingTransactions([]);
+      setQueueItems([]);
+      setSyncStatus(null);
+      setLocalDeviceBinding(null);
+      setSessionDevice(null);
+      setActiveScreen('home');
+    } finally {
+      setBusyAction(null);
+    }
+  }, [httpAdapter]);
+
   const sendPayment = useCallback(
     (req: CreateOutgoingTransactionRequest) =>
       runAction('send', () => service.createOutgoingTransaction(req)),
@@ -218,9 +415,23 @@ export function WalletProvider({
   );
 
   const prepareEnvelope = useCallback(
-    (txId: string, channel?: TransportChannel) =>
-      service.prepareOutgoingEnvelope(txId, channel),
+    (txId: string, channel?: TransportChannel) => service.prepareOutgoingEnvelope(txId, channel),
     [service]
+  );
+
+  const getSmsPayload = useCallback(
+    async (txId: string) => {
+      if (httpAdapter) {
+        const res = await httpAdapter.getOutgoingSmsPayload(txId);
+        return res.sms_payload;
+      }
+      const env = await service.prepareOutgoingEnvelope(txId, TransportChannel.SMS);
+      const jsonBytes = new TextEncoder().encode(JSON.stringify(env));
+      let binary = '';
+      for (const b of jsonBytes) binary += String.fromCharCode(b);
+      return `OC1:${btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')}`;
+    },
+    [httpAdapter, service]
   );
 
   const ingestIncomingPayload = useCallback(
@@ -247,6 +458,98 @@ export function WalletProvider({
     [runAction, service, walletId]
   );
 
+  const reserveAuthorisedAllowance = useCallback(
+    (maxTotalMinor: number, maxTxMinor: number, ttlSeconds = 86400) => {
+      if (!httpAdapter) {
+        throw new Error('Authorised backend allowance reservation requires HTTP mode.');
+      }
+      return runAction('reserveAllowance', () =>
+        httpAdapter.reserveAuthorisedAllowance(walletId, maxTotalMinor, maxTxMinor, ttlSeconds)
+      );
+    },
+    [httpAdapter, runAction, walletId]
+  );
+
+  const syncAllowances = useCallback(() => {
+    if (!httpAdapter) {
+      return Promise.resolve(allowances);
+    }
+    return runAction('syncAllowances', () => httpAdapter.syncAllowancesFromBackend(walletId));
+  }, [allowances, httpAdapter, runAction, walletId]);
+
+  const provisionLocalDevice = useCallback(
+    (deviceId?: string) => {
+      if (!httpAdapter) {
+        throw new Error('Local device provisioning requires HTTP mode.');
+      }
+      return runAction('provisionDevice', async () => {
+        const record = await httpAdapter.provisionLocalDevice(walletId, deviceId);
+        setSessionDevice(record);
+        return record;
+      });
+    },
+    [httpAdapter, runAction, walletId]
+  );
+
+  const linkAndDepositBank = useCallback(
+    async (params: {
+      bank_name: string;
+      account_number_last4: string;
+      routing_code: string;
+      amount_minor: number;
+    }) => {
+      if (!httpAdapter) return;
+      await runAction('bankDeposit', async () => {
+        const linked = await httpAdapter.linkBankAccount({
+          wallet_id: walletId,
+          external_account_ref: `ext-${walletId}-${Date.now()}`,
+          account_number_last4: params.account_number_last4,
+          bank_name: params.bank_name,
+          routing_code: params.routing_code,
+        });
+        await httpAdapter.depositFromBank({
+          linked_bank_account_id: linked.id,
+          amount_minor: params.amount_minor,
+          currency: wallet?.currency ?? 'INR',
+          idempotency_key: `dep-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+        });
+      });
+    },
+    [httpAdapter, runAction, wallet?.currency, walletId]
+  );
+
+  const depositToBankAccount = useCallback(
+    async (linkedBankAccountId: string, amountMinor: number) => {
+      if (!httpAdapter) return;
+      await runAction('bankDeposit', async () => {
+        await httpAdapter.depositFromBank({
+          linked_bank_account_id: linkedBankAccountId,
+          amount_minor: amountMinor,
+          currency: wallet?.currency ?? 'INR',
+          idempotency_key: `dep-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+        });
+      });
+    },
+    [httpAdapter, runAction, wallet?.currency]
+  );
+
+  const sendOnlineTransfer = useCallback(
+    async (recipientWalletId: string, amountMinor: number, note?: string) => {
+      if (!httpAdapter) return;
+      await runAction('onlineTransfer', async () => {
+        await httpAdapter.onlineTransfer({
+          sender_wallet_id: walletId,
+          recipient_wallet_id: recipientWalletId,
+          amount_minor: amountMinor,
+          currency: wallet?.currency ?? 'INR',
+          idempotency_key: `otx-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+          note: note || null,
+        });
+      });
+    },
+    [httpAdapter, runAction, wallet?.currency, walletId]
+  );
+
   const synchronizeNow = useCallback(async () => {
     if (!isEffectivelyOnline) {
       const msg = 'Device is currently offline. Connect to the internet before synchronizing.';
@@ -254,11 +557,14 @@ export function WalletProvider({
       throw new Error(msg);
     }
     return runAction('sync', async () => {
+      if (httpAdapter) {
+        await httpAdapter.bindWalletAgentSession().catch(() => {});
+      }
       const response = await service.synchronize(walletId);
       setLastSyncResponse(response);
       return response;
     });
-  }, [isEffectivelyOnline, runAction, service, walletId]);
+  }, [httpAdapter, isEffectivelyOnline, runAction, service, walletId]);
 
   const recoverNow = useCallback(
     () =>
@@ -318,6 +624,9 @@ export function WalletProvider({
 
   const value: WalletContextValue = {
     service,
+    isHttpMode,
+    isAuthenticated,
+    authUser,
     walletId,
     activeScreen,
     navigate,
@@ -328,6 +637,11 @@ export function WalletProvider({
     setSimulatedOffline,
     isEffectivelyOnline,
     wallet,
+    backendWallets,
+    backendBalance,
+    backendHistory,
+    bankAccounts,
+    localDeviceBinding,
     allowances,
     transactions,
     pendingTransactions,
@@ -344,13 +658,23 @@ export function WalletProvider({
     openTransactionDetail: (txId) => setSelectedTxId(txId),
     closeTransactionDetail: () => setSelectedTxId(null),
     loadTransactionDetail: (txId) => service.getTransactionDetails(txId),
+    login,
+    register,
+    logout,
     refreshAll,
     sendPayment,
     prepareEnvelope,
+    getSmsPayload,
     ingestIncomingPayload,
     confirmIncoming,
     rejectIncoming,
     addSimulatedAllowance,
+    reserveAuthorisedAllowance,
+    syncAllowances,
+    provisionLocalDevice,
+    linkAndDepositBank,
+    depositToBankAccount,
+    sendOnlineTransfer,
     synchronizeNow,
     recoverNow,
     registerDevice,

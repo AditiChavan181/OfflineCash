@@ -1,6 +1,6 @@
 """Online transfer, offline synchronization, and transaction status endpoints (/api/v1/transactions)."""
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Query, status
 from offlinecash_security.api.dependencies import require_signed_api_request
 from offlinecash_security.schemas import DeviceRecord
 from sqlalchemy.orm import Session
@@ -65,6 +65,30 @@ def sync_offline_transactions_compat(
     if signed_device.wallet_id != body.wallet_id:
         raise AuthorizationError("Signed device wallet header does not match sync wallet_id")
     return SyncService(settings, sec).sync_person3_compat_batch(db, user, body)
+
+
+@router.get("/offline/sync/{batch_id}", response_model=OfflineSyncResponse)
+def get_offline_sync_status(
+    batch_id: str,
+    wallet_id: str = Query(..., min_length=3, max_length=128),
+    user: UserModel = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    settings: BackendSettings = Depends(get_settings),
+    sec: BackendSecurityEngine = Depends(get_security_engine),
+) -> OfflineSyncResponse:
+    return SyncService(settings, sec).get_sync_batch_status(db, user, wallet_id, batch_id)
+
+
+@router.get("/offline/sync-compat/{batch_id}", response_model=P3SyncBatchResponse)
+def get_offline_sync_compat_status(
+    batch_id: str,
+    wallet_id: str = Query(..., min_length=3, max_length=128),
+    user: UserModel = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    settings: BackendSettings = Depends(get_settings),
+    sec: BackendSecurityEngine = Depends(get_security_engine),
+) -> P3SyncBatchResponse:
+    return SyncService(settings, sec).get_p3_sync_batch_status(db, user, wallet_id, batch_id)
 
 
 @router.get("/{tx_id}", response_model=WalletTransactionResponse)

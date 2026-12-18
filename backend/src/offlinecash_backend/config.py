@@ -38,6 +38,14 @@ class BackendSettings(BaseSettings):
     default_currency: str = Field(default="INR", min_length=3, max_length=6)
     default_issuer_owner_id: str = "offlinecash-backend-issuer"
     bank_provider: str = "mock"
+    cors_origins: list[str] = Field(
+        default_factory=lambda: [
+            "http://localhost:5173",
+            "http://127.0.0.1:5173",
+            "http://localhost:4173",
+            "http://127.0.0.1:4173",
+        ]
+    )
 
     @field_validator("database_url", mode="after")
     @classmethod

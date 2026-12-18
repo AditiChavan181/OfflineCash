@@ -30,9 +30,9 @@ const CHANNELS: Array<{
   supportedInBrowser: boolean;
 }> = [
   { id: TransportChannel.QR, label: 'QR Code', icon: QrCode, supportedInBrowser: true },
+  { id: TransportChannel.SMS, label: 'Offline SMS', icon: MessageSquare, supportedInBrowser: true },
   { id: TransportChannel.BLUETOOTH, label: 'Bluetooth', icon: Bluetooth, supportedInBrowser: false },
   { id: TransportChannel.NFC, label: 'NFC Tap', icon: Nfc, supportedInBrowser: false },
-  { id: TransportChannel.SMS, label: 'Offline SMS', icon: MessageSquare, supportedInBrowser: false },
 ];
 
 export function SendMoneyPage() {
@@ -42,6 +42,7 @@ export function SendMoneyPage() {
     clearSendPrefill,
     sendPayment,
     prepareEnvelope,
+    getSmsPayload,
     service,
     refreshAll,
     busyAction,
@@ -58,6 +59,7 @@ export function SendMoneyPage() {
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [txResult, setTxResult] = useState<OutgoingTransactionResult | null>(null);
   const [envelope, setEnvelope] = useState<OutgoingTransportEnvelope | null>(null);
+  const [smsText, setSmsText] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
@@ -122,6 +124,12 @@ export function SendMoneyPage() {
         transport_channel: channel,
       });
       const env = await prepareEnvelope(result.transaction.transaction_id, channel);
+      if (channel === TransportChannel.SMS) {
+        const sms = await getSmsPayload(result.transaction.transaction_id);
+        setSmsText(sms);
+      } else {
+        setSmsText(null);
+      }
       setTxResult(result);
       setEnvelope(env);
       setStep('result');
@@ -130,13 +138,13 @@ export function SendMoneyPage() {
     }
   };
 
-  const handleConfirmQrDelivered = async () => {
+  const handleConfirmDelivered = async (deliveredChannel: TransportChannel) => {
     if (!txResult) return;
     setSubmitError(null);
     try {
       const updatedTx = await service.recordDeliveryReceipt({
         transaction_id: txResult.transaction.transaction_id,
-        channel: TransportChannel.QR,
+        channel: deliveredChannel,
         delivered: true,
         delivered_at: new Date().toISOString(),
         failure_reason: null,
@@ -155,6 +163,7 @@ export function SendMoneyPage() {
     setDescription('');
     setTxResult(null);
     setEnvelope(null);
+    setSmsText(null);
     setValidationError(null);
     setSubmitError(null);
     setCopied(false);
@@ -202,7 +211,7 @@ export function SendMoneyPage() {
                 id="send-recipient"
                 className="oc-input"
                 type="text"
-                placeholder="e.g. WALLET_CAFE_CORNER"
+                placeholder="e.g. WALLET_CAFE_CORNER or wal-..."
                 value={receiverWalletId}
                 onChange={(e) => setReceiverWalletId(e.target.value)}
                 required
@@ -253,20 +262,31 @@ export function SendMoneyPage() {
                     <Icon size={20} color="var(--oc-purple-700)" />
                     <span>{label}</span>
                     <span style={{ fontSize: '0.68rem', color: 'var(--oc-text-muted)' }}>
-                      {supportedInBrowser ? 'Ready in PWA' : 'Adapter pending'}
+                      {supportedInBrowser ? 'Ready in Web' : 'Native BLE/NFC required'}
                     </span>
                   </button>
                 ))}
               </div>
             </div>
 
-            {channel !== TransportChannel.QR && (
+            {channel === TransportChannel.SMS && (
+              <div className="oc-banner oc-banner-info">
+                <MessageSquare size={17} style={{ flexShrink: 0, marginTop: 2 }} />
+                <span>
+                  <strong>Offline SMS Payload:</strong> Generates a compact{' '}
+                  <code>OC1:&lt;base64url&gt;</code> signed voucher to send via your SMS app. SMS
+                  delivery does <strong>not</strong> settle funds until synchronized online.
+                </span>
+              </div>
+            )}
+
+            {(channel === TransportChannel.BLUETOOTH || channel === TransportChannel.NFC) && (
               <div className="oc-banner oc-banner-warning">
                 <AlertTriangle size={17} style={{ flexShrink: 0, marginTop: 2 }} />
                 <span>
-                  <strong>{formatTransportLabel(channel)} transport not integrated:</strong> Person
-                  3&apos;s hardware transport module is not connected in the browser. You can still
-                  sign and export the voucher payload, but delivery will remain pending.
+                  <strong>{formatTransportLabel(channel)} limitation in web browsers:</strong>{' '}
+                  Standard browsers cannot act as Bluetooth GATT servers or host NFC card emulation.
+                  You can still sign and export the envelope JSON for relay, or use QR / SMS.
                 </span>
               </div>
             )}
@@ -381,7 +401,7 @@ export function SendMoneyPage() {
             </div>
           </div>
 
-          {channel === TransportChannel.QR ? (
+          {channel === TransportChannel.QR && (
             <div
               style={{
                 display: 'flex',
@@ -404,21 +424,64 @@ export function SendMoneyPage() {
                 <button
                   type="button"
                   className="oc-btn oc-btn-secondary"
-                  onClick={() => void handleConfirmQrDelivered()}
+                  onClick={() => void handleConfirmDelivered(TransportChannel.QR)}
                 >
                   Mark QR Handed Off to Recipient (DELIVERED)
                 </button>
               )}
             </div>
-          ) : (
+          )}
+
+          {channel === TransportChannel.SMS && smsText && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12, marginBottom: 16 }}>
+              <div className="oc-field">
+                <label className="oc-label" htmlFor="sms-export">
+                  Signed Offline SMS Payload (OC1 Format)
+                </label>
+                <textarea
+                  id="sms-export"
+                  className="oc-textarea"
+                  readOnly
+                  value={smsText}
+                />
+              </div>
+              <div className="oc-banner oc-banner-warning">
+                Copy and send this text over SMS to the recipient. SMS delivery does{' '}
+                <strong>not</strong> settle the transaction until verified and synchronized online.
+              </div>
+              <div className="oc-row-wrap">
+                <button
+                  type="button"
+                  className="oc-btn oc-btn-secondary"
+                  onClick={async () => {
+                    await navigator.clipboard?.writeText(smsText);
+                    setCopied(true);
+                  }}
+                >
+                  <Copy size={16} />
+                  <span>{copied ? 'SMS Copied' : 'Copy SMS Payload'}</span>
+                </button>
+                {txResult.transaction.status === 'SIGNED' && (
+                  <button
+                    type="button"
+                    className="oc-btn oc-btn-primary"
+                    onClick={() => void handleConfirmDelivered(TransportChannel.SMS)}
+                  >
+                    Mark SMS Sent (DELIVERED)
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {(channel === TransportChannel.BLUETOOTH || channel === TransportChannel.NFC) && (
             <div className="oc-banner oc-banner-warning" style={{ marginBottom: 16 }}>
               <AlertTriangle size={18} style={{ flexShrink: 0, marginTop: 2 }} />
               <div>
-                <strong>{formatTransportLabel(channel)} delivery not simulated:</strong> Hardware
-                transport integration (Person 3) is required to transmit over{' '}
-                {formatTransportLabel(channel)}. Transaction remains accurately in{' '}
-                <strong>{txResult.transaction.status}</strong> status. You can copy the signed
-                envelope JSON below for manual handoff.
+                <strong>{formatTransportLabel(channel)} delivery not available in browser:</strong>{' '}
+                Standard Web APIs cannot open a BLE GATT server or NFC card emulation endpoint.
+                Transaction remains in <strong>{txResult.transaction.status}</strong> status. Copy
+                the signed envelope JSON below for relay.
               </div>
             </div>
           )}

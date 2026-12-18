@@ -130,7 +130,7 @@ def sign_api_headers(
 
 def make_signed_offline_tx(
     *,
-    device_keypair: Ed25519Keypair,
+    device_keypair: Ed25519KeyPair,
     allowance: SignedOfflineAllowance,
     tx_id: str,
     recipient_id: str,

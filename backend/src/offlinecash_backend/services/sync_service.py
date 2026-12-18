@@ -11,6 +11,7 @@ from offlinecash_security.schemas import (
     FraudAction,
     SignedOfflineTransaction,
 )
+from pydantic import ValidationError as PydanticValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -609,11 +610,68 @@ class SyncService:
             )
         return WalletService._to_tx_response(refreshed)
 
+    @staticmethod
+    def _hash_p3_batch_request(req: P3SyncBatchRequest) -> str:
+        canonical = json.dumps(req.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+    def get_sync_batch_status(
+        self, db: Session, user: UserModel, wallet_id: str, batch_id: str
+    ) -> OfflineSyncResponse:
+        WalletService.assert_wallet_owner(db, wallet_id, user)
+        batch = db.get(SyncBatchModel, batch_id)
+        if batch is None or batch.wallet_id != wallet_id:
+            raise NotFoundError(f"Sync batch not found: {batch_id}")
+        if batch.status != "COMPLETED" or batch.response_json is None:
+            raise NotFoundError(f"Sync batch {batch_id} has no completed response")
+        return OfflineSyncResponse.model_validate(batch.response_json)
+
+    def get_p3_sync_batch_status(
+        self, db: Session, user: UserModel, wallet_id: str, batch_id: str
+    ) -> P3SyncBatchResponse:
+        WalletService.assert_wallet_owner(db, wallet_id, user)
+        batch = db.get(SyncBatchModel, batch_id)
+        if batch is None or batch.wallet_id != wallet_id:
+            raise NotFoundError(f"Sync batch not found: {batch_id}")
+        if batch.status != "COMPLETED" or batch.response_json is None:
+            raise NotFoundError(f"Sync batch {batch_id} has no completed response")
+        return P3SyncBatchResponse.model_validate(batch.response_json)
+
     def sync_person3_compat_batch(
         self, db: Session, user: UserModel, req: P3SyncBatchRequest
     ) -> P3SyncBatchResponse:
         """Compatibility adapter for Person 3 SyncBatchRequest: requires signed_tx in metadata."""
         WalletService.assert_wallet_owner(db, req.wallet_id, user)
+        req_hash = self._hash_p3_batch_request(req)
+
+        existing_batch = db.execute(
+            select(SyncBatchModel).where(
+                SyncBatchModel.wallet_id == req.wallet_id,
+                SyncBatchModel.idempotency_key == req.idempotency_key,
+            )
+        ).scalar_one_or_none()
+        if existing_batch is not None:
+            if existing_batch.request_hash != req_hash:
+                raise IdempotencyConflictError(
+                    "Sync batch idempotency key reused with a different payload"
+                )
+            if existing_batch.status == "COMPLETED" and existing_batch.response_json is not None:
+                return P3SyncBatchResponse.model_validate(existing_batch.response_json)
+            batch_row = existing_batch
+        else:
+            if db.get(SyncBatchModel, req.batch_id) is not None:
+                raise ConflictError(f"Batch ID {req.batch_id} already exists")
+            batch_row = SyncBatchModel(
+                batch_id=req.batch_id,
+                wallet_id=req.wallet_id,
+                idempotency_key=req.idempotency_key,
+                request_hash=req_hash,
+                status="IN_PROGRESS",
+                submitted_at=utc_now(),
+            )
+            db.add(batch_row)
+            db.commit()
+
         p3_results: list[P3ReconciliationItem] = []
         now = utc_now()
 
@@ -630,7 +688,29 @@ class SyncService:
                     )
                 )
                 continue
-            signed_tx = SignedOfflineTransaction.model_validate(raw_signed)
+            try:
+                signed_tx = SignedOfflineTransaction.model_validate(raw_signed)
+            except PydanticValidationError as exc:
+                p3_results.append(
+                    P3ReconciliationItem(
+                        transaction_id=item.transaction_id,
+                        status="REJECTED",
+                        reason=f"Malformed metadata.signed_tx payload: {exc}",
+                        release_allowance=False,
+                    )
+                )
+                continue
+            if signed_tx.payload.tx_id != item.transaction_id:
+                p3_results.append(
+                    P3ReconciliationItem(
+                        transaction_id=item.transaction_id,
+                        status="REJECTED",
+                        reason="Transaction ID mismatch between sync item and signed voucher",
+                        release_allowance=False,
+                    )
+                )
+                continue
+
             res = self.process_single_offline_tx(
                 db,
                 user=user,
@@ -643,20 +723,32 @@ class SyncService:
                 if res.settled
                 else ("DISPUTED" if res.status in ("HELD_FOR_REVIEW", "CHALLENGED") else "REJECTED")
             )
+            safe_release = (
+                p3_status == "REJECTED"
+                and res.error_code
+                in {"UNKNOWN_OR_INACTIVE_RECIPIENT", "INVALID_SIGNATURE", "ALLOWANCE_VIOLATION"}
+            )
             p3_results.append(
                 P3ReconciliationItem(
                     transaction_id=item.transaction_id,
                     status=p3_status,
                     backend_reference=res.security_tx_hash,
                     reason=res.reason,
-                    release_allowance=res.settled,
+                    release_allowance=safe_release,
                     settled_at=now if res.settled else None,
                 )
             )
-        return P3SyncBatchResponse(
-            batch_id=req.batch_id,
+        response = P3SyncBatchResponse(
+            batch_id=batch_row.batch_id,
             wallet_id=req.wallet_id,
             processed_at=now,
             results=p3_results,
             new_allowances=[],
         )
+        batch_row = db.get(SyncBatchModel, batch_row.batch_id)
+        assert batch_row is not None
+        batch_row.status = "COMPLETED"
+        batch_row.response_json = response.model_dump(mode="json")
+        batch_row.completed_at = now
+        db.commit()
+        return response

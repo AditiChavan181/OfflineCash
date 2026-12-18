@@ -54,4 +54,31 @@ describe('QR & payload validation', () => {
       expect(res.data.payload.channel).toBe(TransportChannel.QR);
     }
   });
+
+  it('parses valid OC1 SMS payloads and rejects corrupted OC1 encodings', () => {
+    const sample = {
+      transaction_id: 'TXN_SMS_01',
+      sender_wallet_id: 'WALLET_SENDER',
+      receiver_wallet_id: 'WALLET_DEMO_USER',
+      amount: '75.00',
+      currency: 'INR',
+      signature: 'SIG_SMS',
+      created_at: '2026-12-18T10:00:00.000Z',
+      channel: 'SMS',
+    };
+    const b64 = Buffer.from(JSON.stringify(sample), 'utf-8')
+      .toString('base64')
+      .replace(/\+/g, '-')
+      .replace(/\//g, '_')
+      .replace(/=+$/, '');
+    const res = parseAndValidateQrPayload(`OC1:${b64}`);
+    expect(res.ok).toBe(true);
+    if (res.ok && res.data.kind === 'INCOMING_TRANSACTION') {
+      expect(res.data.payload.amount).toBe('75.00');
+      expect(res.data.payload.channel).toBe(TransportChannel.SMS);
+    }
+
+    const bad = parseAndValidateQrPayload('OC1:%%%not-base64%%%');
+    expect(bad.ok).toBe(false);
+  });
 });

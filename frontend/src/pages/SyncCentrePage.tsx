@@ -9,15 +9,20 @@ export function SyncCentrePage() {
   const {
     syncStatus,
     queueItems,
+    transactions,
     lastSyncResponse,
     lastRecoveryReport,
     isEffectivelyOnline,
     synchronizeNow,
     recoverNow,
+    openTransactionDetail,
     busyAction,
   } = useWallet();
 
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
+  const flaggedTransactions = transactions.filter(
+    (tx) => tx.status === 'REJECTED' || tx.status === 'DISPUTED'
+  );
   const [syncError, setSyncError] = useState<string | null>(null);
 
   const handleSync = async () => {
@@ -182,6 +187,52 @@ export function SyncCentrePage() {
             </section>
           )}
         </div>
+      )}
+
+      {/* Persistent Retry Queue */}
+      {flaggedTransactions.length > 0 && (
+        <section className="oc-card">
+          <div className="oc-card-header">
+            <h2 className="oc-card-title">
+              <ShieldAlert size={18} color="var(--oc-danger)" />
+              Rejected &amp; Disputed Transactions ({flaggedTransactions.length})
+            </h2>
+          </div>
+          <div className="oc-tx-list">
+            {flaggedTransactions.map((tx) => (
+              <div
+                key={tx.transaction_id}
+                style={{
+                  border: '1px solid var(--oc-border)',
+                  borderRadius: 14,
+                  padding: 13,
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: 12,
+                  flexWrap: 'wrap',
+                }}
+              >
+                <div>
+                  <div className="oc-row-wrap" style={{ gap: 8 }}>
+                    <strong>{tx.transaction_id}</strong>
+                    <StatusBadge status={tx.status} />
+                  </div>
+                  <div style={{ fontSize: '0.8rem', color: 'var(--oc-text-muted)', marginTop: 4 }}>
+                    {tx.failure_reason ?? 'Flagged during backend verification'}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="oc-btn oc-btn-outline oc-btn-sm"
+                  onClick={() => openTransactionDetail(tx.transaction_id)}
+                >
+                  Inspect
+                </button>
+              </div>
+            ))}
+          </div>
+        </section>
       )}
 
       {/* Persistent Retry Queue */}

@@ -13,8 +13,9 @@ export function resolveAdapterMode(): AdapterMode {
 
 export function createOfflineCashService(mode: AdapterMode = resolveAdapterMode()): OfflineCashService {
   if (mode === 'http') {
-    const baseUrl = import.meta.env.VITE_API_BASE_URL ?? 'http://127.0.0.1:8000';
-    return new HttpOfflineCashAdapter(baseUrl);
+    const apiBaseUrl = import.meta.env.VITE_API_BASE_URL ?? 'http://127.0.0.1:8000';
+    const walletBaseUrl = import.meta.env.VITE_WALLET_BASE_URL ?? 'http://127.0.0.1:8001';
+    return new HttpOfflineCashAdapter(apiBaseUrl, walletBaseUrl);
   }
   return new MockOfflineCashAdapter();
 }

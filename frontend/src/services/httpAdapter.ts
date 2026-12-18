@@ -1,4 +1,8 @@
 import type {
+  AuthUser,
+  BackendWallet,
+  BackendWalletBalance,
+  BackendWalletHistoryItem,
   CreateOutgoingTransactionRequest,
   CreateWalletRequest,
   DeliveryReceipt,
@@ -7,6 +11,8 @@ import type {
   DeviceRecord,
   IncomingTransactionResult,
   IncomingTransportPayload,
+  LinkedBankAccount,
+  LocalDeviceBinding,
   OfflineAllowance,
   OutgoingTransactionResult,
   OutgoingTransportEnvelope,
@@ -18,6 +24,7 @@ import type {
   SyncBatchResponse,
   SyncQueueItem,
   SyncStatusSummary,
+  TokenResponse,
   TransactionDetail,
   TransactionRecord,
   TransportChannel,
@@ -27,35 +34,138 @@ import type {
 import type { DecimalString, IsoTimestamp } from '../types/wallet';
 import {
   SecurityApiError,
-  UnimplementedBackendEndpointError,
   type OfflineCashService,
   type TransactionHistoryFilter,
 } from './offlineCashService';
 
+const TOKEN_STORAGE_KEY = 'offlinecash.session.tokens.v1';
+
+interface StoredTokens {
+  access_token: string;
+  refresh_token: string;
+}
+
+function readStoredTokens(): StoredTokens | null {
+  try {
+    if (typeof sessionStorage === 'undefined') return null;
+    const raw = sessionStorage.getItem(TOKEN_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredTokens>;
+    if (typeof parsed.access_token === 'string' && typeof parsed.refresh_token === 'string') {
+      return { access_token: parsed.access_token, refresh_token: parsed.refresh_token };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredTokens(tokens: StoredTokens | null): void {
+  try {
+    if (typeof sessionStorage === 'undefined') return;
+    if (!tokens) {
+      sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+    } else {
+      sessionStorage.setItem(TOKEN_STORAGE_KEY, JSON.stringify(tokens));
+    }
+  } catch {
+    // Ignore storage errors in restricted environments
+  }
+}
+
 /**
- * Typed FastAPI REST client for OfflineCash.
- *
- * Implemented endpoints (from origin/feature/person-4-security -> security_router):
- * - POST /security/v1/devices/register
- * - POST /security/v1/devices/{device_id}/attestation/challenge
- * - POST /security/v1/devices/attestation/verify
- * - POST /security/v1/transactions/verify
- *
- * Pending endpoints (Person 1's backend/ and local WalletEngine bridge are currently .gitkeep):
- * - Wallet CRUD, allowances, outgoing/incoming transaction lifecycle, sync batch & recovery.
- *   Those methods throw UnimplementedBackendEndpointError until Person 1 exposes FastAPI routes.
+ * Full-stack HTTP adapter connecting the React frontend with:
+ * - Backend authoritative API (/api/v1/*) for auth, wallets, banking, online P2P, and authoritative history
+ * - Local Device Wallet Agent (/wallet/v1/*) for WalletEngine, local SQLite state, encrypted device keys, QR/SMS, and sync
  */
 export class HttpOfflineCashAdapter implements OfflineCashService {
   public readonly mode = 'http' as const;
-  private readonly baseUrl: string;
+  private readonly apiBaseUrl: string;
+  private readonly walletBaseUrl: string;
+  private tokens: StoredTokens | null;
 
-  constructor(baseUrl = 'http://127.0.0.1:8000') {
-    this.baseUrl = baseUrl.replace(/\/+$/, '');
+  constructor(
+    apiBaseUrl = 'http://127.0.0.1:8000',
+    walletBaseUrl = 'http://127.0.0.1:8001'
+  ) {
+    this.apiBaseUrl = apiBaseUrl.replace(/\/+$/, '');
+    this.walletBaseUrl = walletBaseUrl.replace(/\/+$/, '');
+    this.tokens = readStoredTokens();
   }
 
-  private async requestJson<TResponse>(
+  public hasSessionTokens(): boolean {
+    return Boolean(this.tokens?.access_token);
+  }
+
+  private setTokens(tokens: StoredTokens | null): void {
+    this.tokens = tokens;
+    writeStoredTokens(tokens);
+  }
+
+  private async parseError(response: Response): Promise<SecurityApiError> {
+    const payload = (await response.json().catch(() => null)) as
+      | Partial<SecurityErrorResponse>
+      | { detail?: string }
+      | null;
+    const errorCode =
+      payload && 'error_code' in payload && typeof payload.error_code === 'string'
+        ? payload.error_code
+        : `HTTP_${response.status}`;
+    const detail =
+      payload && typeof payload.detail === 'string'
+        ? payload.detail
+        : response.statusText || 'Request failed';
+    return new SecurityApiError(response.status, errorCode, detail);
+  }
+
+  private async requestBackend<TResponse>(
     path: string,
-    init?: RequestInit & { signedHeaders?: Partial<SignedApiHeaders> }
+    init?: RequestInit & { signedHeaders?: Partial<SignedApiHeaders>; skipAuthRefresh?: boolean }
+  ): Promise<TResponse> {
+    const doFetch = async (token?: string) => {
+      const headers = new Headers(init?.headers);
+      headers.set('Accept', 'application/json');
+      if (init?.body && !headers.has('Content-Type')) {
+        headers.set('Content-Type', 'application/json');
+      }
+      if (token) {
+        headers.set('Authorization', `Bearer ${token}`);
+      }
+      if (init?.signedHeaders) {
+        for (const [key, value] of Object.entries(init.signedHeaders)) {
+          if (value !== undefined) {
+            headers.set(key, value);
+          }
+        }
+      }
+      return fetch(`${this.apiBaseUrl}${path}`, {
+        ...init,
+        headers,
+        cache: 'no-store',
+      });
+    };
+
+    let response = await doFetch(this.tokens?.access_token);
+    if (response.status === 401 && !init?.skipAuthRefresh && this.tokens?.refresh_token) {
+      const refreshed = await this.tryRefreshSession();
+      if (refreshed) {
+        response = await doFetch(this.tokens?.access_token);
+      }
+    }
+
+    if (!response.ok) {
+      throw await this.parseError(response);
+    }
+
+    if (response.status === 204) {
+      return undefined as TResponse;
+    }
+    return (await response.json()) as TResponse;
+  }
+
+  private async requestWalletAgent<TResponse>(
+    path: string,
+    init?: RequestInit
   ): Promise<TResponse> {
     const headers = new Headers(init?.headers);
     headers.set('Accept', 'application/json');
@@ -63,58 +173,433 @@ export class HttpOfflineCashAdapter implements OfflineCashService {
       headers.set('Content-Type', 'application/json');
     }
 
-    if (init?.signedHeaders) {
-      for (const [key, value] of Object.entries(init.signedHeaders)) {
-        if (value !== undefined) {
-          headers.set(key, value);
-        }
-      }
+    let response: Response;
+    try {
+      response = await fetch(`${this.walletBaseUrl}${path}`, {
+        ...init,
+        headers,
+        cache: 'no-store',
+      });
+    } catch {
+      throw new SecurityApiError(
+        503,
+        'WALLET_AGENT_UNREACHABLE',
+        `Local Wallet Agent (${this.walletBaseUrl}) is not reachable. Start it to enable offline wallet signing and SQLite persistence.`
+      );
     }
-
-    const response = await fetch(`${this.baseUrl}${path}`, {
-      ...init,
-      headers,
-      // Never allow browser HTTP cache or service worker to store sensitive financial payloads.
-      cache: 'no-store',
-    });
 
     if (!response.ok) {
-      const payload = (await response.json().catch(() => null)) as
-        | Partial<SecurityErrorResponse>
-        | { detail?: string }
-        | null;
-      const errorCode =
-        payload && 'error_code' in payload && typeof payload.error_code === 'string'
-          ? payload.error_code
-          : `HTTP_${response.status}`;
-      const detail =
-        payload && typeof payload.detail === 'string'
-          ? payload.detail
-          : response.statusText || 'Request failed';
-      throw new SecurityApiError(response.status, errorCode, detail);
+      throw await this.parseError(response);
     }
-
+    if (response.status === 204) {
+      return undefined as TResponse;
+    }
     return (await response.json()) as TResponse;
   }
 
-  // --- Implemented FastAPI Security Endpoints (/security/v1/*) ---
+  private async tryRefreshSession(): Promise<boolean> {
+    if (!this.tokens?.refresh_token) return false;
+    try {
+      const resp = await fetch(`${this.apiBaseUrl}/api/v1/auth/refresh`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ refresh_token: this.tokens.refresh_token }),
+        cache: 'no-store',
+      });
+      if (!resp.ok) {
+        this.setTokens(null);
+        return false;
+      }
+      const data = (await resp.json()) as TokenResponse;
+      this.setTokens({ access_token: data.access_token, refresh_token: data.refresh_token });
+      await this.bindWalletAgentSession().catch(() => {});
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  public async bindWalletAgentSession(): Promise<void> {
+    if (!this.tokens?.access_token) return;
+    await this.requestWalletAgent('/wallet/v1/session', {
+      method: 'POST',
+      body: JSON.stringify({
+        access_token: this.tokens.access_token,
+        refresh_token: this.tokens.refresh_token,
+        backend_url: this.apiBaseUrl,
+      }),
+    });
+  }
+
+  // --- Backend Authentication & Session (/api/v1/auth/*) ---
+
+  public async register(params: {
+    email: string;
+    full_name: string;
+    password: string;
+    phone?: string | null;
+    role?: 'USER' | 'MERCHANT';
+  }): Promise<TokenResponse> {
+    const res = await this.requestBackend<TokenResponse>('/api/v1/auth/register', {
+      method: 'POST',
+      skipAuthRefresh: true,
+      body: JSON.stringify({
+        email: params.email,
+        full_name: params.full_name,
+        password: params.password,
+        phone: params.phone || null,
+        role: params.role ?? 'USER',
+      }),
+    });
+    this.setTokens({ access_token: res.access_token, refresh_token: res.refresh_token });
+    await this.bindWalletAgentSession().catch(() => {});
+    return res;
+  }
+
+  public async login(email: string, password: string): Promise<TokenResponse> {
+    const res = await this.requestBackend<TokenResponse>('/api/v1/auth/login', {
+      method: 'POST',
+      skipAuthRefresh: true,
+      body: JSON.stringify({ email, password }),
+    });
+    this.setTokens({ access_token: res.access_token, refresh_token: res.refresh_token });
+    await this.bindWalletAgentSession().catch(() => {});
+    return res;
+  }
+
+  public async logout(): Promise<void> {
+    const refresh = this.tokens?.refresh_token;
+    if (refresh) {
+      await this.requestBackend('/api/v1/auth/logout', {
+        method: 'POST',
+        skipAuthRefresh: true,
+        body: JSON.stringify({ refresh_token: refresh }),
+      }).catch(() => {});
+    }
+    this.setTokens(null);
+    await this.requestWalletAgent('/wallet/v1/session/clear', { method: 'POST' }).catch(() => {});
+  }
+
+  public getMe(): Promise<AuthUser> {
+    return this.requestBackend<AuthUser>('/api/v1/auth/me');
+  }
+
+  // --- Backend Authoritative Wallets, Banking & Online Transfers (/api/v1/*) ---
+
+  public listBackendWallets(): Promise<BackendWallet[]> {
+    return this.requestBackend<BackendWallet[]>('/api/v1/wallets');
+  }
+
+  public createBackendWallet(currency = 'INR'): Promise<BackendWallet> {
+    return this.requestBackend<BackendWallet>('/api/v1/wallets', {
+      method: 'POST',
+      body: JSON.stringify({ currency }),
+    });
+  }
+
+  public getBackendBalance(walletId: string): Promise<BackendWalletBalance> {
+    return this.requestBackend<BackendWalletBalance>(
+      `/api/v1/wallets/${encodeURIComponent(walletId)}/balance`
+    );
+  }
+
+  public getBackendHistory(walletId: string, limit = 100): Promise<BackendWalletHistoryItem[]> {
+    return this.requestBackend<BackendWalletHistoryItem[]>(
+      `/api/v1/wallets/${encodeURIComponent(walletId)}/history?limit=${limit}`
+    );
+  }
+
+  public listBankAccounts(): Promise<LinkedBankAccount[]> {
+    return this.requestBackend<LinkedBankAccount[]>('/api/v1/bank/accounts');
+  }
+
+  public linkBankAccount(params: {
+    wallet_id: string;
+    external_account_ref: string;
+    account_number_last4: string;
+    bank_name: string;
+    routing_code: string;
+  }): Promise<LinkedBankAccount> {
+    return this.requestBackend<LinkedBankAccount>('/api/v1/bank/accounts/link', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+  }
+
+  public depositFromBank(params: {
+    linked_bank_account_id: string;
+    amount_minor: number;
+    currency: string;
+    idempotency_key: string;
+  }): Promise<unknown> {
+    return this.requestBackend('/api/v1/bank/deposit', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+  }
+
+  public onlineTransfer(params: {
+    sender_wallet_id: string;
+    recipient_wallet_id: string;
+    amount_minor: number;
+    currency: string;
+    idempotency_key: string;
+    note?: string | null;
+  }): Promise<unknown> {
+    return this.requestBackend('/api/v1/transactions/online', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+  }
+
+  public listWalletDevices(walletId: string): Promise<DeviceRecord[]> {
+    return this.requestBackend<DeviceRecord[]>(
+      `/api/v1/devices?wallet_id=${encodeURIComponent(walletId)}`
+    );
+  }
+
+  // --- Local Wallet Agent Device & Allowance Operations (/wallet/v1/*) ---
+
+  public provisionLocalDevice(walletId: string, deviceId?: string): Promise<DeviceRecord> {
+    return this.requestWalletAgent<DeviceRecord>('/wallet/v1/devices/provision', {
+      method: 'POST',
+      body: JSON.stringify({
+        wallet_id: walletId,
+        ...(deviceId ? { device_id: deviceId } : {}),
+      }),
+    });
+  }
+
+  public getLocalDevice(walletId: string): Promise<LocalDeviceBinding> {
+    return this.requestWalletAgent<LocalDeviceBinding>(
+      `/wallet/v1/wallets/${encodeURIComponent(walletId)}/device`
+    );
+  }
+
+  public reserveAuthorisedAllowance(
+    walletId: string,
+    maxTotalMinor: number,
+    maxTxMinor: number,
+    ttlSeconds = 86400
+  ): Promise<OfflineAllowance> {
+    return this.requestWalletAgent<OfflineAllowance>(
+      `/wallet/v1/wallets/${encodeURIComponent(walletId)}/allowances/reserve`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          max_total_minor: maxTotalMinor,
+          max_tx_minor: maxTxMinor,
+          ttl_seconds: ttlSeconds,
+        }),
+      }
+    );
+  }
+
+  public syncAllowancesFromBackend(walletId: string): Promise<OfflineAllowance[]> {
+    return this.requestWalletAgent<OfflineAllowance[]>(
+      `/wallet/v1/wallets/${encodeURIComponent(walletId)}/allowances/sync`,
+      { method: 'POST' }
+    );
+  }
+
+  public getOutgoingSmsPayload(
+    transactionId: string
+  ): Promise<{ transaction_id: string; sms_payload: string }> {
+    return this.requestWalletAgent<{ transaction_id: string; sms_payload: string }>(
+      `/wallet/v1/transactions/${encodeURIComponent(transactionId)}/sms`
+    );
+  }
+
+  public parseSmsPayload(smsText: string): Promise<IncomingTransportPayload> {
+    return this.requestWalletAgent<IncomingTransportPayload>('/wallet/v1/communication/sms/parse', {
+      method: 'POST',
+      body: JSON.stringify({ sms_text: smsText }),
+    });
+  }
+
+  // --- OfflineCashService Contract (/wallet/v1/* + /api/v1/devices/*) ---
+
+  public createWallet(request: CreateWalletRequest): Promise<WalletState> {
+    return this.requestWalletAgent<WalletState>('/wallet/v1/wallets', {
+      method: 'POST',
+      body: JSON.stringify(request),
+    });
+  }
+
+  public getWalletState(walletId: string): Promise<WalletState> {
+    return this.requestWalletAgent<WalletState>(
+      `/wallet/v1/wallets/${encodeURIComponent(walletId)}`
+    );
+  }
+
+  public listAllowances(walletId: string): Promise<OfflineAllowance[]> {
+    return this.requestWalletAgent<OfflineAllowance[]>(
+      `/wallet/v1/wallets/${encodeURIComponent(walletId)}/allowances`
+    );
+  }
+
+  public grantSimulatedAllowance(
+    walletId: string,
+    amount: DecimalString,
+    options?: {
+      currency?: string;
+      allowanceId?: string;
+      expiresAt?: IsoTimestamp | null;
+      issuerReference?: string;
+    }
+  ): Promise<OfflineAllowance> {
+    return this.requestWalletAgent<OfflineAllowance>(
+      `/wallet/v1/wallets/${encodeURIComponent(walletId)}/allowances/simulated`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          amount,
+          currency: options?.currency ?? 'INR',
+        }),
+      }
+    );
+  }
+
+  public createOutgoingTransaction(
+    request: CreateOutgoingTransactionRequest
+  ): Promise<OutgoingTransactionResult> {
+    return this.requestWalletAgent<OutgoingTransactionResult>('/wallet/v1/transactions/outgoing', {
+      method: 'POST',
+      body: JSON.stringify(request),
+    });
+  }
+
+  public prepareOutgoingEnvelope(
+    transactionId: string,
+    channel?: TransportChannel
+  ): Promise<OutgoingTransportEnvelope> {
+    const q = channel ? `?channel=${encodeURIComponent(channel)}` : '';
+    return this.requestWalletAgent<OutgoingTransportEnvelope>(
+      `/wallet/v1/transactions/${encodeURIComponent(transactionId)}/envelope${q}`
+    );
+  }
+
+  public recordDeliveryReceipt(receipt: DeliveryReceipt): Promise<TransactionRecord> {
+    return this.requestWalletAgent<TransactionRecord>(
+      `/wallet/v1/transactions/${encodeURIComponent(receipt.transaction_id)}/delivery-receipt`,
+      {
+        method: 'POST',
+        body: JSON.stringify(receipt),
+      }
+    );
+  }
+
+  public processIncomingTransaction(
+    walletId: string,
+    payload: IncomingTransportPayload
+  ): Promise<IncomingTransactionResult> {
+    return this.requestWalletAgent<IncomingTransactionResult>(
+      `/wallet/v1/wallets/${encodeURIComponent(walletId)}/transactions/incoming`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+  }
+
+  public confirmIncomingTransaction(
+    walletId: string,
+    transactionId: string
+  ): Promise<TransactionRecord> {
+    return this.requestWalletAgent<TransactionRecord>(
+      `/wallet/v1/wallets/${encodeURIComponent(walletId)}/transactions/${encodeURIComponent(transactionId)}/confirm`,
+      { method: 'POST' }
+    );
+  }
+
+  public rejectIncomingTransaction(
+    walletId: string,
+    transactionId: string,
+    reason?: string
+  ): Promise<TransactionRecord> {
+    return this.requestWalletAgent<TransactionRecord>(
+      `/wallet/v1/wallets/${encodeURIComponent(walletId)}/transactions/${encodeURIComponent(transactionId)}/reject`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ reason: reason ?? 'Rejected locally by receiver' }),
+      }
+    );
+  }
+
+  public getTransactionHistory(
+    walletId: string,
+    filter?: TransactionHistoryFilter
+  ): Promise<TransactionRecord[]> {
+    const params = new URLSearchParams();
+    if (filter?.statuses?.length) {
+      params.set('statuses', filter.statuses.join(','));
+    }
+    if (filter?.direction) {
+      params.set('direction', filter.direction);
+    }
+    if (filter?.limit) {
+      params.set('limit', String(filter.limit));
+    }
+    const qs = params.toString() ? `?${params.toString()}` : '';
+    return this.requestWalletAgent<TransactionRecord[]>(
+      `/wallet/v1/wallets/${encodeURIComponent(walletId)}/transactions${qs}`
+    );
+  }
+
+  public getPendingTransactions(walletId: string): Promise<TransactionRecord[]> {
+    return this.requestWalletAgent<TransactionRecord[]>(
+      `/wallet/v1/wallets/${encodeURIComponent(walletId)}/transactions/pending`
+    );
+  }
+
+  public getTransactionDetails(transactionId: string): Promise<TransactionDetail> {
+    return this.requestWalletAgent<TransactionDetail>(
+      `/wallet/v1/transactions/${encodeURIComponent(transactionId)}`
+    );
+  }
+
+  public getQueueItems(walletId: string): Promise<SyncQueueItem[]> {
+    return this.requestWalletAgent<SyncQueueItem[]>(
+      `/wallet/v1/wallets/${encodeURIComponent(walletId)}/sync/queue`
+    );
+  }
+
+  public getSyncStatus(walletId: string): Promise<SyncStatusSummary> {
+    return this.requestWalletAgent<SyncStatusSummary>(
+      `/wallet/v1/wallets/${encodeURIComponent(walletId)}/sync/status`
+    );
+  }
+
+  public synchronize(walletId: string): Promise<SyncBatchResponse | null> {
+    return this.requestWalletAgent<SyncBatchResponse | null>(
+      `/wallet/v1/wallets/${encodeURIComponent(walletId)}/sync`,
+      { method: 'POST' }
+    );
+  }
+
+  public recoverWallet(walletId: string): Promise<RecoveryReport> {
+    return this.requestWalletAgent<RecoveryReport>(
+      `/wallet/v1/wallets/${encodeURIComponent(walletId)}/recover`,
+      { method: 'POST' }
+    );
+  }
 
   public registerDevice(request: RegisterDeviceRequest): Promise<DeviceRecord> {
-    return this.requestJson<DeviceRecord>('/security/v1/devices/register', {
+    return this.requestBackend<DeviceRecord>('/api/v1/devices/register', {
       method: 'POST',
       body: JSON.stringify(request),
     });
   }
 
   public requestAttestationChallenge(deviceId: string): Promise<DeviceAttestationChallenge> {
-    return this.requestJson<DeviceAttestationChallenge>(
-      `/security/v1/devices/${encodeURIComponent(deviceId)}/attestation/challenge`,
+    return this.requestBackend<DeviceAttestationChallenge>(
+      `/api/v1/devices/${encodeURIComponent(deviceId)}/attestation/challenge`,
       { method: 'POST' }
     );
   }
 
   public verifyAttestation(response: DeviceAttestationResponse): Promise<DeviceRecord> {
-    return this.requestJson<DeviceRecord>('/security/v1/devices/attestation/verify', {
+    return this.requestBackend<DeviceRecord>('/api/v1/devices/attestation/verify', {
       method: 'POST',
       body: JSON.stringify(response),
     });
@@ -124,155 +609,15 @@ export class HttpOfflineCashAdapter implements OfflineCashService {
     signedTx: SignedOfflineTransaction,
     headers?: Partial<SignedApiHeaders>
   ): Promise<VerificationResult> {
-    return this.requestJson<VerificationResult>('/security/v1/transactions/verify', {
+    return this.requestBackend<VerificationResult>('/api/v1/transactions/offline/sync', {
       method: 'POST',
-      body: JSON.stringify(signedTx),
+      body: JSON.stringify({
+        batch_id: `verify-${Date.now()}`,
+        wallet_id: signedTx.payload.wallet_id,
+        idempotency_key: `verify-${signedTx.payload.tx_id}`,
+        transactions: [signedTx],
+      }),
       signedHeaders: headers,
     });
-  }
-
-  // --- Pending Backend / WalletEngine HTTP Endpoints (Person 1) ---
-
-  public async createWallet(_request: CreateWalletRequest): Promise<WalletState> {
-    throw new UnimplementedBackendEndpointError('createWallet', 'POST /wallet/v1/wallets');
-  }
-
-  public async getWalletState(_walletId: string): Promise<WalletState> {
-    throw new UnimplementedBackendEndpointError(
-      'getWalletState',
-      'GET /wallet/v1/wallets/{wallet_id}'
-    );
-  }
-
-  public async listAllowances(_walletId: string): Promise<OfflineAllowance[]> {
-    throw new UnimplementedBackendEndpointError(
-      'listAllowances',
-      'GET /wallet/v1/wallets/{wallet_id}/allowances'
-    );
-  }
-
-  public async grantSimulatedAllowance(
-    _walletId: string,
-    _amount: DecimalString,
-    _options?: {
-      currency?: string;
-      allowanceId?: string;
-      expiresAt?: IsoTimestamp | null;
-      issuerReference?: string;
-    }
-  ): Promise<OfflineAllowance> {
-    throw new UnimplementedBackendEndpointError(
-      'grantSimulatedAllowance',
-      'POST /wallet/v1/wallets/{wallet_id}/allowances/simulated'
-    );
-  }
-
-  public async createOutgoingTransaction(
-    _request: CreateOutgoingTransactionRequest
-  ): Promise<OutgoingTransactionResult> {
-    throw new UnimplementedBackendEndpointError(
-      'createOutgoingTransaction',
-      'POST /wallet/v1/transactions/outgoing'
-    );
-  }
-
-  public async prepareOutgoingEnvelope(
-    _transactionId: string,
-    _channel?: TransportChannel
-  ): Promise<OutgoingTransportEnvelope> {
-    throw new UnimplementedBackendEndpointError(
-      'prepareOutgoingEnvelope',
-      'GET /wallet/v1/transactions/{transaction_id}/envelope'
-    );
-  }
-
-  public async recordDeliveryReceipt(_receipt: DeliveryReceipt): Promise<TransactionRecord> {
-    throw new UnimplementedBackendEndpointError(
-      'recordDeliveryReceipt',
-      'POST /wallet/v1/transactions/{transaction_id}/delivery-receipt'
-    );
-  }
-
-  public async processIncomingTransaction(
-    _walletId: string,
-    _payload: IncomingTransportPayload
-  ): Promise<IncomingTransactionResult> {
-    throw new UnimplementedBackendEndpointError(
-      'processIncomingTransaction',
-      'POST /wallet/v1/wallets/{wallet_id}/transactions/incoming'
-    );
-  }
-
-  public async confirmIncomingTransaction(
-    _walletId: string,
-    _transactionId: string
-  ): Promise<TransactionRecord> {
-    throw new UnimplementedBackendEndpointError(
-      'confirmIncomingTransaction',
-      'POST /wallet/v1/wallets/{wallet_id}/transactions/{transaction_id}/confirm'
-    );
-  }
-
-  public async rejectIncomingTransaction(
-    _walletId: string,
-    _transactionId: string,
-    _reason?: string
-  ): Promise<TransactionRecord> {
-    throw new UnimplementedBackendEndpointError(
-      'rejectIncomingTransaction',
-      'POST /wallet/v1/wallets/{wallet_id}/transactions/{transaction_id}/reject'
-    );
-  }
-
-  public async getTransactionHistory(
-    _walletId: string,
-    _filter?: TransactionHistoryFilter
-  ): Promise<TransactionRecord[]> {
-    throw new UnimplementedBackendEndpointError(
-      'getTransactionHistory',
-      'GET /wallet/v1/wallets/{wallet_id}/transactions'
-    );
-  }
-
-  public async getPendingTransactions(_walletId: string): Promise<TransactionRecord[]> {
-    throw new UnimplementedBackendEndpointError(
-      'getPendingTransactions',
-      'GET /wallet/v1/wallets/{wallet_id}/transactions/pending'
-    );
-  }
-
-  public async getTransactionDetails(_transactionId: string): Promise<TransactionDetail> {
-    throw new UnimplementedBackendEndpointError(
-      'getTransactionDetails',
-      'GET /wallet/v1/transactions/{transaction_id}'
-    );
-  }
-
-  public async getQueueItems(_walletId: string): Promise<SyncQueueItem[]> {
-    throw new UnimplementedBackendEndpointError(
-      'getQueueItems',
-      'GET /wallet/v1/wallets/{wallet_id}/sync/queue'
-    );
-  }
-
-  public async getSyncStatus(_walletId: string): Promise<SyncStatusSummary> {
-    throw new UnimplementedBackendEndpointError(
-      'getSyncStatus',
-      'GET /wallet/v1/wallets/{wallet_id}/sync/status'
-    );
-  }
-
-  public async synchronize(_walletId: string): Promise<SyncBatchResponse | null> {
-    throw new UnimplementedBackendEndpointError(
-      'synchronize',
-      'POST /wallet/v1/wallets/{wallet_id}/sync'
-    );
-  }
-
-  public async recoverWallet(_walletId: string): Promise<RecoveryReport> {
-    throw new UnimplementedBackendEndpointError(
-      'recoverWallet',
-      'POST /wallet/v1/wallets/{wallet_id}/recover'
-    );
   }
 }

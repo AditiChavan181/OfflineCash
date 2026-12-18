@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Lock, RotateCcw, ShieldCheck, Smartphone, User, WifiOff } from 'lucide-react';
+import { Lock, LogOut, RotateCcw, ShieldCheck, Smartphone, User, WifiOff } from 'lucide-react';
 import { StatusBadge } from '../components/common/StatusBadge';
 import { useWallet } from '../state/WalletContext';
 import { formatDateTime } from '../utils/format';
@@ -7,6 +7,11 @@ import { formatDateTime } from '../utils/format';
 export function ProfileSettingsPage() {
   const {
     wallet,
+    isHttpMode,
+    authUser,
+    logout,
+    localDeviceBinding,
+    provisionLocalDevice,
     service,
     simulatedOffline,
     setSimulatedOffline,
@@ -26,8 +31,15 @@ export function ProfileSettingsPage() {
   const handleRegisterAndAttest = async () => {
     setDeviceFeedback(null);
     setDeviceError(null);
-    const devId = `DEV_${Date.now().toString(36).toUpperCase()}`;
     try {
+      if (isHttpMode) {
+        const attested = await provisionLocalDevice();
+        setDeviceFeedback(
+          `Device ${attested.device_id} provisioned in local EncryptedKeyStore and attested at ${formatDateTime(attested.attestation_verified_at)}.`
+        );
+        return;
+      }
+      const devId = `DEV_${Date.now().toString(36).toUpperCase()}`;
       const registered = await registerDevice({
         device_id: devId,
         wallet_id: wallet.wallet_id,
@@ -59,8 +71,10 @@ export function ProfileSettingsPage() {
 
           <div className="oc-stat-grid">
             <div className="oc-stat-tile">
-              <div className="oc-stat-label">Owner ID</div>
-              <div style={{ fontWeight: 700 }}>{wallet.owner_id ?? 'Not set'}</div>
+              <div className="oc-stat-label">Owner</div>
+              <div style={{ fontWeight: 700 }}>
+                {authUser ? `${authUser.full_name} (${authUser.email})` : wallet.owner_id ?? 'Not set'}
+              </div>
             </div>
             <div className="oc-stat-tile">
               <div className="oc-stat-label">Wallet ID</div>
@@ -79,6 +93,20 @@ export function ProfileSettingsPage() {
               </div>
             </div>
           </div>
+
+          {isHttpMode && authUser && (
+            <div style={{ marginTop: 14 }}>
+              <button
+                type="button"
+                className="oc-btn oc-btn-outline oc-btn-sm"
+                disabled={busyAction !== null}
+                onClick={() => void logout()}
+              >
+                <LogOut size={15} />
+                <span>Sign Out ({authUser.role})</span>
+              </button>
+            </div>
+          )}
         </section>
 
         {/* Registered Device & Security Information */}
@@ -90,17 +118,19 @@ export function ProfileSettingsPage() {
             </h2>
             {sessionDevice ? (
               <StatusBadge status={sessionDevice.status} />
+            ) : localDeviceBinding ? (
+              <StatusBadge status={localDeviceBinding.status} />
             ) : (
               <span className="oc-badge oc-badge-info">Bound: {wallet.device_id ?? 'None'}</span>
             )}
           </div>
 
           <div style={{ fontSize: '0.84rem', color: 'var(--oc-text-muted)', marginBottom: 12 }}>
-            Wallet Device ID: <strong>{wallet.device_id ?? 'Unassigned'}</strong>
-            {sessionDevice && (
+            Wallet Device ID:{' '}
+            <strong>{localDeviceBinding?.device_id ?? wallet.device_id ?? 'Unassigned'}</strong>
+            {(sessionDevice || localDeviceBinding) && (
               <div style={{ marginTop: 6 }}>
-                Session Attested Device: <strong>{sessionDevice.device_id}</strong> (Key ID:{' '}
-                <code>{sessionDevice.kid}</code>)
+                Key ID: <code>{sessionDevice?.kid ?? localDeviceBinding?.kid}</code>
               </div>
             )}
           </div>
@@ -109,8 +139,8 @@ export function ProfileSettingsPage() {
             <Lock size={16} style={{ flexShrink: 0, marginTop: 2 }} />
             <span>
               <strong>Security Boundary:</strong> Private signing keys are never stored in{' '}
-              <code>localStorage</code>, and the PWA service worker caches static assets only.
-              Direct device lookup requires a future backend <code>GET</code> endpoint.
+              <code>localStorage</code> or sent to the backend. In HTTP mode, Ed25519 keys remain
+              encrypted inside the Local Wallet Agent keystore.
             </span>
           </div>
 
@@ -121,7 +151,11 @@ export function ProfileSettingsPage() {
             onClick={() => void handleRegisterAndAttest()}
           >
             <ShieldCheck size={16} />
-            <span>Test Device Registration &amp; Attestation</span>
+            <span>
+              {isHttpMode
+                ? 'Provision & Attest Local Device Key'
+                : 'Test Device Registration & Attestation'}
+            </span>
           </button>
 
           {deviceFeedback && (

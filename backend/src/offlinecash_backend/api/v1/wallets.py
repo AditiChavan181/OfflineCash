@@ -17,6 +17,15 @@ from offlinecash_backend.services.wallet_service import WalletService
 router = APIRouter(prefix="/wallets", tags=["wallets"])
 
 
+@router.get("", response_model=list[WalletResponse])
+def list_wallets(
+    user: UserModel = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    settings: BackendSettings = Depends(get_settings),
+) -> list[WalletResponse]:
+    return WalletService(settings).list_wallets(db, user)
+
+
 @router.post("", response_model=WalletResponse, status_code=status.HTTP_201_CREATED)
 def create_wallet(
     body: CreateWalletRequest,

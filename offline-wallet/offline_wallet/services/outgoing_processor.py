@@ -173,6 +173,7 @@ class OutgoingProcessor:
             created_at=created_txn.created_at,
             expires_at=created_txn.expires_at,
             payload_hash=payload_hash,
+            allowance_id=created_txn.allowance_id,
             metadata=created_txn.metadata,
         )
 
@@ -190,6 +191,16 @@ class OutgoingProcessor:
             raise SigningError(f"Failed to sign transaction '{created_txn.transaction_id}': {exc}") from exc
 
         # Phase 3: Persist signature, transition CREATED -> SIGNED, and enqueue for delivery & sync.
+        phase3_updates: dict[str, object] = {
+            "signature": signed_payload.signature,
+            "signer_device_id": signed_payload.signer_device_id,
+            "signed_at": signed_payload.signed_at,
+        }
+        if signed_payload.metadata_updates:
+            phase3_updates["metadata"] = {
+                **created_txn.metadata,
+                **signed_payload.metadata_updates,
+            }
         with self._db.atomic_transaction() as conn:
             signed_txn = self._txn_manager.transition_status(
                 conn,
@@ -197,11 +208,7 @@ class OutgoingProcessor:
                 TransactionStatus.SIGNED,
                 reason="Transaction signed by security module and ready for delivery",
                 actor="SECURITY_INTERFACE",
-                updates={
-                    "signature": signed_payload.signature,
-                    "signer_device_id": signed_payload.signer_device_id,
-                    "signed_at": signed_payload.signed_at,
-                },
+                updates=phase3_updates,
             )
             self._queue.enqueue(conn, signed_txn, QueueType.DELIVERY, priority=50)
             self._queue.enqueue(conn, signed_txn, QueueType.SYNC, priority=100)

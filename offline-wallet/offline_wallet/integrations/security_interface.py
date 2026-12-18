@@ -26,6 +26,7 @@ class SignatureRequest(BaseModel):
     created_at: datetime
     expires_at: Optional[datetime] = None
     payload_hash: str
+    allowance_id: Optional[str] = None
     metadata: dict[str, Any] = Field(default_factory=dict)
 
     @field_validator("amount", mode="before")
@@ -49,6 +50,7 @@ class SignedTransactionPayload(BaseModel):
     signer_device_id: str = Field(..., min_length=1)
     signed_at: datetime = Field(default_factory=utc_now)
     algorithm_hint: Optional[str] = None
+    metadata_updates: dict[str, Any] = Field(default_factory=dict)
 
     @field_validator("signed_at", mode="before")
     @classmethod

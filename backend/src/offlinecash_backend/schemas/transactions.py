@@ -77,6 +77,8 @@ class WalletHistoryItem(BaseModel):
     amount_minor: StrictInt
     currency: str
     status: str
+    failure_code: str | None = None
+    failure_reason: str | None = None
     created_at: datetime
     settled_at: datetime | None
 

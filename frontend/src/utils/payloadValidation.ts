@@ -36,24 +36,49 @@ function normalizeIso(val: unknown): string | null {
   return new Date(ts).toISOString();
 }
 
+function decodeOc1SmsPayload(rawText: string): string | null {
+  if (!rawText.startsWith('OC1:')) return rawText;
+  const body = rawText.slice(4).trim();
+  if (!body) return null;
+  const b64 = body.replace(/-/g, '+').replace(/_/g, '/');
+  const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+  try {
+    const binary = atob(padded);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return new TextDecoder().decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Validates raw QR / pasted JSON text against either:
+ * Validates raw QR / pasted JSON / OC1 SMS text against either:
  * 1) A Receive Money payment request QR (`type: "OFFLINECASH_PAYMENT_REQUEST"`)
  * 2) An IncomingTransportPayload / OutgoingTransportEnvelope voucher
  */
 export function parseAndValidateQrPayload(rawText: string): ParsedQrScanResult {
   const trimmed = rawText.trim();
   if (!trimmed) {
-    return { ok: false, error: 'Payload is empty. Scan a QR code or paste JSON payload.' };
+    return { ok: false, error: 'Payload is empty. Scan a QR code or paste JSON/SMS payload.' };
+  }
+
+  const isSms = trimmed.startsWith('OC1:');
+  const jsonText = decodeOc1SmsPayload(trimmed);
+  if (jsonText === null) {
+    return { ok: false, error: 'Corrupted or invalid OC1 SMS payload encoding.' };
   }
 
   let parsed: unknown;
   try {
-    parsed = JSON.parse(trimmed);
+    parsed = JSON.parse(jsonText);
   } catch {
     return {
       ok: false,
-      error: 'Invalid QR format. Expected an OfflineCash JSON payment voucher or request.',
+      error:
+        'Invalid QR/SMS format. Expected an OfflineCash JSON payment voucher, request, or OC1 SMS payload.',
     };
   }
 
@@ -139,8 +164,9 @@ export function parseAndValidateQrPayload(rawText: string): ParsedQrScanResult {
   }
 
   const channelRaw = asNonEmptyString(obj.channel)?.toUpperCase();
-  const channel =
-    channelRaw && VALID_CHANNELS.has(channelRaw)
+  const channel = isSms
+    ? TransportChannel.SMS
+    : channelRaw && VALID_CHANNELS.has(channelRaw)
       ? (channelRaw as TransportChannel)
       : TransportChannel.QR;
 

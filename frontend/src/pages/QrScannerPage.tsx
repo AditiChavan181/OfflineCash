@@ -283,12 +283,12 @@ export function QrScannerPage() {
         <div className="oc-form" style={{ marginBottom: 14 }}>
           <div className="oc-field">
             <label className="oc-label" htmlFor="qr-raw-json">
-              Paste QR / Voucher JSON Payload
+              Paste QR JSON or OC1 SMS Payload
             </label>
             <textarea
               id="qr-raw-json"
               className="oc-textarea"
-              placeholder='{"transaction_id": "...", "sender_wallet_id": "...", "amount": "150.00", ...}'
+              placeholder='{"transaction_id": "...", "amount": "150.00", ...} or OC1:...'
               value={rawInput}
               onChange={(e) => setRawInput(e.target.value)}
             />

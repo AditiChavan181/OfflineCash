@@ -3,7 +3,6 @@ import {
   HttpOfflineCashAdapter,
   MockOfflineCashAdapter,
   SecurityApiError,
-  UnimplementedBackendEndpointError,
 } from '../services';
 import {
   AllowanceStatus,
@@ -129,10 +128,12 @@ describe('MockOfflineCashAdapter invariants & scenarios', () => {
     expect(report.consistency_ok).toBe(true);
   });
 
-  it('explicitly flags unimplemented backend endpoints in HttpOfflineCashAdapter', async () => {
-    const http = new HttpOfflineCashAdapter('http://127.0.0.1:8000');
-    await expect(http.getWalletState('WALLET_DEMO_USER')).rejects.toBeInstanceOf(
-      UnimplementedBackendEndpointError
-    );
+  it('routes HttpOfflineCashAdapter requests to /wallet/v1 and /api/v1 and surfaces structured errors', async () => {
+    const http = new HttpOfflineCashAdapter('http://127.0.0.1:8000', 'http://127.0.0.1:8001');
+    await expect(http.getWalletState('WALLET_DEMO_USER')).rejects.toMatchObject({
+      name: 'SecurityApiError',
+      status: 503,
+      errorCode: 'WALLET_AGENT_UNREACHABLE',
+    } satisfies Partial<SecurityApiError>);
   });
 });

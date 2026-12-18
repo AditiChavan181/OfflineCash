@@ -5,11 +5,14 @@ from offlinecash_security.schemas import (
     DeviceAttestationChallenge,
     DeviceAttestationResponse,
     DeviceRecord,
+    DeviceStatus,
 )
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from offlinecash_backend.db.models import UserModel
-from offlinecash_backend.exceptions import AuthorizationError
+from offlinecash_backend.db.base import ensure_utc
+from offlinecash_backend.db.models import SecDeviceModel, UserModel
+from offlinecash_backend.exceptions import AuthorizationError, NotFoundError
 from offlinecash_backend.schemas.wallets import RegisterWalletDeviceRequest
 from offlinecash_backend.security_bridge import BackendSecurityEngine, bind_security_session
 from offlinecash_backend.services.audit_helper import record_backend_audit
@@ -21,6 +24,45 @@ class DeviceService:
 
     def __init__(self, security_engine: BackendSecurityEngine) -> None:
         self._sec = security_engine
+
+    def list_devices_for_wallet(
+        self, db: Session, user: UserModel, wallet_id: str
+    ) -> list[DeviceRecord]:
+        WalletService.assert_wallet_owner(db, wallet_id, user)
+        rows = (
+            db.execute(
+                select(SecDeviceModel)
+                .where(SecDeviceModel.wallet_id == wallet_id)
+                .order_by(SecDeviceModel.registered_at.desc())
+            )
+            .scalars()
+            .all()
+        )
+        return [
+            DeviceRecord(
+                device_id=r.device_id,
+                wallet_id=r.wallet_id,
+                public_key_b64=r.public_key_b64,
+                kid=r.kid,
+                fingerprint_hash=r.fingerprint_hash,
+                status=DeviceStatus(r.status),
+                registered_at=ensure_utc(r.registered_at),
+                last_seen_at=ensure_utc(r.last_seen_at) if r.last_seen_at else None,
+                attestation_verified_at=(
+                    ensure_utc(r.attestation_verified_at) if r.attestation_verified_at else None
+                ),
+                quarantine_reason=r.quarantine_reason,
+                is_rooted_or_tampered=bool(r.is_rooted_or_tampered),
+            )
+            for r in rows
+        ]
+
+    def get_device_public_record(self, db: Session, device_id: str) -> DeviceRecord:
+        with bind_security_session(db):
+            record = self._sec.store.get_device(device_id)
+        if record is None:
+            raise NotFoundError(f"Device not found: {device_id}")
+        return record
 
     def register_device(
         self, db: Session, user: UserModel, req: RegisterWalletDeviceRequest

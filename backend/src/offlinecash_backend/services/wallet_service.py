@@ -80,6 +80,15 @@ class WalletService:
         db.refresh(wallet)
         return WalletResponse.model_validate(wallet)
 
+    def list_wallets(self, db: Session, user: UserModel) -> list[WalletResponse]:
+        stmt = (
+            select(WalletModel)
+            .where(WalletModel.user_id == user.id)
+            .order_by(WalletModel.created_at.asc())
+        )
+        rows = db.execute(stmt).scalars().all()
+        return [WalletResponse.model_validate(r) for r in rows]
+
     def get_wallet(self, db: Session, wallet_id: str, user: UserModel) -> WalletResponse:
         wallet = self.assert_wallet_owner(db, wallet_id, user)
         return WalletResponse.model_validate(wallet)
@@ -226,6 +235,8 @@ class WalletService:
                     amount_minor=r.amount_minor,
                     currency=r.currency,
                     status=r.status,
+                    failure_code=r.failure_code,
+                    failure_reason=r.failure_reason,
                     created_at=ensure_utc(r.created_at),
                     settled_at=ensure_utc(r.settled_at) if r.settled_at else None,
                 )

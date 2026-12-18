@@ -1,26 +1,37 @@
-import { useState } from 'react';
-import { Clock, PlusCircle, ShieldCheck, Wallet } from 'lucide-react';
+import { useState, type FormEvent } from 'react';
+import { Clock, Landmark, PlusCircle, RefreshCw, ShieldCheck, Wallet } from 'lucide-react';
 import { EmptyState } from '../components/common/EmptyState';
 import { StatusBadge } from '../components/common/StatusBadge';
 import { TransactionListItem } from '../components/transactions/TransactionListItem';
 import { useWallet } from '../state/WalletContext';
 import { AllowanceStatus, TransactionDirection } from '../types';
 import { formatDateTime } from '../utils/format';
-import { addDecimals, formatCurrency } from '../utils/money';
+import { addDecimals, formatCurrency, fromMinorUnits, toMinorUnits } from '../utils/money';
 
 export function OfflineWalletPage() {
   const {
     wallet,
+    isHttpMode,
+    backendBalance,
+    bankAccounts,
     allowances,
     pendingTransactions,
     isEffectivelyOnline,
     service,
     addSimulatedAllowance,
+    reserveAuthorisedAllowance,
+    syncAllowances,
+    linkAndDepositBank,
+    depositToBankAccount,
     openTransactionDetail,
     busyAction,
   } = useWallet();
 
   const [allowanceFeedback, setAllowanceFeedback] = useState<string | null>(null);
+  const [allowanceError, setAllowanceError] = useState<string | null>(null);
+  const [reserveTotalInput, setReserveTotalInput] = useState('500.00');
+  const [reservePerTxInput, setReservePerTxInput] = useState('250.00');
+  const [depositInput, setDepositInput] = useState('1000.00');
 
   if (!wallet) return null;
 
@@ -39,10 +50,63 @@ export function OfflineWalletPage() {
 
   const handleGrantSimulated = async () => {
     setAllowanceFeedback(null);
+    setAllowanceError(null);
     const created = await addSimulatedAllowance('500.00');
     setAllowanceFeedback(
       `Added simulated allowance ${created.allowance_id} (${formatCurrency(created.authorised_amount, created.currency)}).`
     );
+  };
+
+  const handleReserveBackendAllowance = async (e: FormEvent) => {
+    e.preventDefault();
+    setAllowanceFeedback(null);
+    setAllowanceError(null);
+    try {
+      const totalMinor = toMinorUnits(reserveTotalInput);
+      const perTxMinor = toMinorUnits(reservePerTxInput);
+      if (totalMinor <= 0 || perTxMinor <= 0) {
+        setAllowanceError('Allowance amounts must be positive.');
+        return;
+      }
+      if (perTxMinor > totalMinor) {
+        setAllowanceError('Per-transaction cap cannot exceed total allowance.');
+        return;
+      }
+      const created = await reserveAuthorisedAllowance(totalMinor, perTxMinor);
+      setAllowanceFeedback(
+        `Reserved cryptographic allowance ${created.allowance_id} (${formatCurrency(created.authorised_amount, created.currency)}).`
+      );
+    } catch (err) {
+      setAllowanceError(err instanceof Error ? err.message : 'Allowance reservation failed.');
+    }
+  };
+
+  const handleBankDeposit = async (e: FormEvent) => {
+    e.preventDefault();
+    setAllowanceFeedback(null);
+    setAllowanceError(null);
+    try {
+      const minor = toMinorUnits(depositInput);
+      if (minor <= 0) {
+        setAllowanceError('Deposit amount must be positive.');
+        return;
+      }
+      if (bankAccounts.length === 0) {
+        await linkAndDepositBank({
+          bank_name: 'Sandbox National Bank',
+          account_number_last4: '4321',
+          routing_code: 'SBIN0001',
+          amount_minor: minor,
+        });
+      } else {
+        await depositToBankAccount(bankAccounts[0]!.id, minor);
+      }
+      setAllowanceFeedback(
+        `Deposited ${formatCurrency(fromMinorUnits(minor), wallet.currency)} from sandbox bank into backend wallet.`
+      );
+    } catch (err) {
+      setAllowanceError(err instanceof Error ? err.message : 'Bank deposit failed.');
+    }
   };
 
   return (
@@ -102,6 +166,105 @@ export function OfflineWalletPage() {
         </div>
       </section>
 
+      {/* Bank Deposit & Cryptographic Allowance Reservation (HTTP Mode) */}
+      {isHttpMode && (
+        <div className="oc-two-col">
+          <section className="oc-card">
+            <div className="oc-card-header">
+              <h2 className="oc-card-title">
+                <Landmark size={18} color="var(--oc-purple-700)" />
+                Backend Funding (Mock Bank Sandbox)
+              </h2>
+              {backendBalance && (
+                <span className="oc-badge oc-badge-info">
+                  Available: {formatCurrency(fromMinorUnits(backendBalance.available_minor), backendBalance.currency)}
+                </span>
+              )}
+            </div>
+            <form className="oc-form" onSubmit={(e) => void handleBankDeposit(e)}>
+              <div className="oc-field">
+                <label className="oc-label" htmlFor="bank-deposit-amt">
+                  Deposit Amount ({wallet.currency})
+                </label>
+                <input
+                  id="bank-deposit-amt"
+                  className="oc-input"
+                  type="text"
+                  inputMode="decimal"
+                  value={depositInput}
+                  onChange={(e) => setDepositInput(e.target.value)}
+                />
+              </div>
+              <button
+                type="submit"
+                className="oc-btn oc-btn-secondary"
+                disabled={!isEffectivelyOnline || busyAction !== null}
+              >
+                <Landmark size={16} />
+                <span>
+                  {busyAction === 'bankDeposit'
+                    ? 'Depositing...'
+                    : bankAccounts.length === 0
+                      ? 'Link Sandbox Bank & Deposit'
+                      : 'Deposit from Linked Bank'}
+                </span>
+              </button>
+            </form>
+          </section>
+
+          <section className="oc-card">
+            <div className="oc-card-header">
+              <h2 className="oc-card-title">
+                <ShieldCheck size={18} color="var(--oc-purple-700)" />
+                Reserve Authorised Offline Allowance
+              </h2>
+            </div>
+            <form className="oc-form" onSubmit={(e) => void handleReserveBackendAllowance(e)}>
+              <div className="oc-two-col">
+                <div className="oc-field">
+                  <label className="oc-label" htmlFor="reserve-total">
+                    Total Allowance ({wallet.currency})
+                  </label>
+                  <input
+                    id="reserve-total"
+                    className="oc-input"
+                    type="text"
+                    inputMode="decimal"
+                    value={reserveTotalInput}
+                    onChange={(e) => setReserveTotalInput(e.target.value)}
+                  />
+                </div>
+                <div className="oc-field">
+                  <label className="oc-label" htmlFor="reserve-per-tx">
+                    Max Per Transaction ({wallet.currency})
+                  </label>
+                  <input
+                    id="reserve-per-tx"
+                    className="oc-input"
+                    type="text"
+                    inputMode="decimal"
+                    value={reservePerTxInput}
+                    onChange={(e) => setReservePerTxInput(e.target.value)}
+                  />
+                </div>
+              </div>
+              <button
+                type="submit"
+                className="oc-btn oc-btn-primary"
+                disabled={!isEffectivelyOnline || busyAction !== null}
+              >
+                <ShieldCheck size={16} />
+                <span>
+                  {busyAction === 'reserveAllowance'
+                    ? 'Issuing Signed Certificate...'
+                    : 'Reserve & Sign Allowance'}
+                </span>
+              </button>
+            </form>
+          </section>
+        </div>
+      )}
+
       {/* Authorised Allowances */}
       <section className="oc-card">
         <div className="oc-card-header">
@@ -109,7 +272,7 @@ export function OfflineWalletPage() {
             <ShieldCheck size={18} color="var(--oc-purple-700)" />
             Offline Allowances ({allowances.length})
           </h2>
-          {service.mode === 'mock' && (
+          {service.mode === 'mock' ? (
             <button
               type="button"
               className="oc-btn oc-btn-secondary oc-btn-sm"
@@ -119,12 +282,27 @@ export function OfflineWalletPage() {
               <PlusCircle size={15} />
               <span>+₹500 Simulated Allowance</span>
             </button>
+          ) : (
+            <button
+              type="button"
+              className="oc-btn oc-btn-secondary oc-btn-sm"
+              disabled={!isEffectivelyOnline || busyAction !== null}
+              onClick={() => void syncAllowances().catch(() => {})}
+            >
+              <RefreshCw size={15} />
+              <span>Pull Backend Allowances</span>
+            </button>
           )}
         </div>
 
         {allowanceFeedback && (
           <div className="oc-banner oc-banner-success" style={{ marginBottom: 12 }}>
             {allowanceFeedback}
+          </div>
+        )}
+        {allowanceError && (
+          <div className="oc-banner oc-banner-danger" role="alert" style={{ marginBottom: 12 }}>
+            {allowanceError}
           </div>
         )}
 

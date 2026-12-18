@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.pytest_tmp/
+.venv/
+venv/
+.env
+.local_wallet_data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+node_modules/
+dist/

@@ -3,6 +3,7 @@
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from offlinecash_security.config import SecuritySettings
 from offlinecash_security.exceptions import SecurityError
@@ -50,6 +51,13 @@ def create_app(
         lifespan=lifespan,
     )
     app.state.settings = resolved_settings
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=resolved_settings.cors_origins,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
     app.state.db_engine = engine
     app.state.session_factory = session_factory
     app.state.security_engine = sec_engine
