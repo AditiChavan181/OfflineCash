@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
@@ -13,6 +14,13 @@ import {
   createOfflineCashService,
   type OfflineCashService,
 } from '../services';
+import { SecurityApiError } from '../services/offlineCashService';
+import {
+  probeExternalInternet,
+  resolveConnectivityCheckUrl,
+  resolveConnectivityIntervalMs,
+  resolveConnectivityTimeoutMs,
+} from '../utils/connectivity';
 import {
   TransportChannel,
   type AuthUser,
@@ -58,6 +66,49 @@ export interface SendPrefill {
 
 export const DEFAULT_WALLET_ID = 'WALLET_DEMO_USER';
 
+const SESSION_META_KEY = 'offlinecash.session.meta.v1';
+
+interface CachedSessionMeta {
+  user: AuthUser;
+  walletId: string;
+}
+
+function readCachedSessionMeta(): CachedSessionMeta | null {
+  try {
+    if (typeof sessionStorage === 'undefined') return null;
+    const raw = sessionStorage.getItem(SESSION_META_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<CachedSessionMeta>;
+    if (parsed.user && typeof parsed.walletId === 'string') {
+      return { user: parsed.user, walletId: parsed.walletId };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedSessionMeta(meta: CachedSessionMeta | null): void {
+  try {
+    if (typeof sessionStorage === 'undefined') return;
+    if (!meta) {
+      sessionStorage.removeItem(SESSION_META_KEY);
+    } else {
+      sessionStorage.setItem(SESSION_META_KEY, JSON.stringify(meta));
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export interface ConnectivityConfig {
+  checkUrl?: string;
+  checkIntervalMs?: number;
+  timeoutMs?: number;
+  enableProbeInMock?: boolean;
+  autoSyncOnReconnect?: boolean;
+}
+
 interface WalletContextValue {
   service: OfflineCashService;
   isHttpMode: boolean;
@@ -70,6 +121,12 @@ interface WalletContextValue {
   clearSendPrefill: () => void;
 
   browserOnline: boolean;
+  internetOnline: boolean;
+  walletAgentAvailable: boolean;
+  backendAvailable: boolean;
+  connectivityChecking: boolean;
+  lastConnectivityCheckAt: string | null;
+  checkConnectivityNow: () => Promise<boolean>;
   simulatedOffline: boolean;
   setSimulatedOffline: (offline: boolean) => void;
   isEffectivelyOnline: boolean;
@@ -124,7 +181,8 @@ interface WalletContextValue {
   reserveAuthorisedAllowance: (
     maxTotalMinor: number,
     maxTxMinor: number,
-    ttlSeconds?: number
+    ttlSeconds?: number,
+    idempotencyKey?: string
   ) => Promise<OfflineAllowance>;
   syncAllowances: () => Promise<OfflineAllowance[]>;
   provisionLocalDevice: (deviceId?: string) => Promise<DeviceRecord>;
@@ -153,10 +211,12 @@ export function WalletProvider({
   children,
   serviceOverride,
   walletId: initialWalletId = DEFAULT_WALLET_ID,
+  connectivityConfig,
 }: {
   children: ReactNode;
   serviceOverride?: OfflineCashService;
   walletId?: string;
+  connectivityConfig?: ConnectivityConfig;
 }) {
   const service = useMemo(
     () => serviceOverride ?? createOfflineCashService(),
@@ -164,6 +224,19 @@ export function WalletProvider({
   );
   const httpAdapter = service instanceof HttpOfflineCashAdapter ? service : null;
   const isHttpMode = httpAdapter !== null;
+  const probeEnabled = isHttpMode || Boolean(connectivityConfig?.enableProbeInMock);
+  const connectivityCheckUrl = useMemo(
+    () => resolveConnectivityCheckUrl(connectivityConfig?.checkUrl),
+    [connectivityConfig?.checkUrl]
+  );
+  const connectivityIntervalMs = useMemo(
+    () => resolveConnectivityIntervalMs(connectivityConfig?.checkIntervalMs),
+    [connectivityConfig?.checkIntervalMs]
+  );
+  const connectivityTimeoutMs = useMemo(
+    () => resolveConnectivityTimeoutMs(connectivityConfig?.timeoutMs),
+    [connectivityConfig?.timeoutMs]
+  );
 
   const [walletId, setWalletId] = useState<string>(initialWalletId);
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
@@ -180,6 +253,15 @@ export function WalletProvider({
   const [browserOnline, setBrowserOnline] = useState<boolean>(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
+  // In probe mode (HTTP mode), do NOT assume internet is online just because navigator.onLine === true.
+  const [internetOnline, setInternetOnline] = useState<boolean>(() =>
+    probeEnabled ? false : typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+  const [walletAgentAvailable, setWalletAgentAvailable] = useState<boolean>(true);
+  const [backendAvailable, setBackendAvailable] = useState<boolean>(!probeEnabled);
+  const [connectivityChecking, setConnectivityChecking] = useState<boolean>(false);
+  const [lastConnectivityCheckAt, setLastConnectivityCheckAt] = useState<string | null>(null);
+  const [initialProbeDone, setInitialProbeDone] = useState<boolean>(() => !probeEnabled);
   const [simulatedOffline, setSimulatedOffline] = useState<boolean>(false);
 
   const [wallet, setWallet] = useState<WalletState | null>(null);
@@ -196,23 +278,153 @@ export function WalletProvider({
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const browserOnlineRef = useRef<boolean>(
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+  const probeSeqRef = useRef<number>(0);
+  const probeAbortRef = useRef<AbortController | null>(null);
+  const syncInFlightRef = useRef<boolean>(false);
+  const prevEffectiveOnlineRef = useRef<'unknown' | 'online' | 'offline'>('unknown');
+  const prevBackendAvailableRef = useRef<boolean | null>(null);
+
+  const runConnectivityCheck = useCallback(
+    async (options?: { forceExternalProbe?: boolean }): Promise<boolean> => {
+      if (!probeEnabled) {
+        const navOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
+        setBrowserOnline(navOnline);
+        setInternetOnline(navOnline);
+        setWalletAgentAvailable(true);
+        setBackendAvailable(!simulatedOffline);
+        setLastConnectivityCheckAt(new Date().toISOString());
+        setInitialProbeDone(true);
+        return navOnline;
+      }
+
+      const seq = ++probeSeqRef.current;
+      probeAbortRef.current?.abort();
+      const controller = new AbortController();
+      probeAbortRef.current = controller;
+      setConnectivityChecking(true);
+
+      const navOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
+      const shouldProbeExternal = options?.forceExternalProbe || (navOnline && browserOnlineRef.current);
+
+      try {
+        const [internetOk, agentOk, backendOk] = await Promise.all([
+          shouldProbeExternal
+            ? probeExternalInternet({
+                url: connectivityCheckUrl,
+                timeoutMs: connectivityTimeoutMs,
+                signal: controller.signal,
+              })
+            : Promise.resolve(false),
+          httpAdapter
+            ? httpAdapter.checkWalletAgentHealth(connectivityTimeoutMs, controller.signal)
+            : Promise.resolve(true),
+          httpAdapter
+            ? httpAdapter.checkBackendHealth(connectivityTimeoutMs, controller.signal)
+            : Promise.resolve(true),
+        ]);
+
+        if (controller.signal.aborted || seq !== probeSeqRef.current) {
+          return false;
+        }
+
+        setInternetOnline(internetOk);
+        setWalletAgentAvailable(agentOk);
+        setBackendAvailable(backendOk);
+        setLastConnectivityCheckAt(new Date().toISOString());
+        setInitialProbeDone(true);
+        return internetOk;
+      } finally {
+        if (seq === probeSeqRef.current) {
+          setConnectivityChecking(false);
+        }
+      }
+    },
+    [
+      connectivityCheckUrl,
+      connectivityTimeoutMs,
+      httpAdapter,
+      probeEnabled,
+      simulatedOffline,
+    ]
+  );
+
+  const checkConnectivityNow = useCallback(
+    () => runConnectivityCheck({ forceExternalProbe: true }),
+    [runConnectivityCheck]
+  );
+
   useEffect(() => {
-    const onOnline = () => setBrowserOnline(true);
-    const onOffline = () => setBrowserOnline(false);
+    const onOnline = () => {
+      browserOnlineRef.current = true;
+      setBrowserOnline(true);
+      if (probeEnabled) {
+        // Keep navigator.onLine as a supplementary signal only; verify with external probe.
+        void runConnectivityCheck({ forceExternalProbe: true });
+      } else {
+        setInternetOnline(true);
+      }
+    };
+
+    const onOffline = () => {
+      browserOnlineRef.current = false;
+      ++probeSeqRef.current;
+      probeAbortRef.current?.abort();
+      setBrowserOnline(false);
+      setInternetOnline(false);
+      if (!probeEnabled) {
+        setBackendAvailable(false);
+      } else {
+        // Re-check local wallet agent & backend independently since localhost may still be up.
+        void runConnectivityCheck({ forceExternalProbe: false });
+      }
+    };
+
+    const onVisibilityChange = () => {
+      if (probeEnabled && document.visibilityState === 'visible') {
+        void runConnectivityCheck();
+      }
+    };
+
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    if (probeEnabled) {
+      void runConnectivityCheck();
+    }
+
+    const timer = probeEnabled
+      ? window.setInterval(() => {
+          void runConnectivityCheck();
+        }, connectivityIntervalMs)
+      : null;
+
     return () => {
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      if (timer !== null) {
+        window.clearInterval(timer);
+      }
+      probeAbortRef.current?.abort();
     };
-  }, []);
+  }, [connectivityIntervalMs, probeEnabled, runConnectivityCheck]);
 
-  const isEffectivelyOnline = browserOnline && !simulatedOffline;
+  useEffect(() => {
+    if (!probeEnabled) {
+      setBackendAvailable(!simulatedOffline);
+    }
+  }, [probeEnabled, simulatedOffline]);
+
+  const isEffectivelyOnline = internetOnline && !simulatedOffline;
   const isAuthenticated = !isHttpMode || authUser !== null;
 
   const refreshWalletData = useCallback(
     async (targetWalletId: string) => {
-      const [w, a, txs, pending, queue, sync] = await Promise.all([
+      let [w, a, txs, pending, queue, sync] = await Promise.all([
         service.getWalletState(targetWalletId),
         service.listAllowances(targetWalletId),
         service.getTransactionHistory(targetWalletId),
@@ -231,19 +443,47 @@ export function WalletProvider({
         const localDev = await httpAdapter.getLocalDevice(targetWalletId).catch(() => null);
         setLocalDeviceBinding(localDev);
 
-        if (isEffectivelyOnline && httpAdapter.hasSessionTokens()) {
+        if (backendAvailable && httpAdapter.hasSessionTokens()) {
           const [bal, hist, banks] = await Promise.all([
-            httpAdapter.getBackendBalance(targetWalletId).catch(() => null),
+            httpAdapter.getBackendBalance(targetWalletId).catch((err: unknown) => {
+              const message = err instanceof Error ? err.message : 'Unknown backend error.';
+              setError(`Unable to refresh main wallet balance: ${message}`);
+              return null;
+            }),
             httpAdapter.getBackendHistory(targetWalletId).catch(() => []),
             httpAdapter.listBankAccounts().catch(() => []),
           ]);
-          if (bal) setBackendBalance(bal);
+          setBackendBalance(bal);
           setBackendHistory(hist);
           setBankAccounts(banks);
+
+          // SQLite is the durable offline cache, while PostgreSQL remains authoritative
+          // for issued allowances. Reconcile on login/refresh/reconnect so a new Wallet
+          // Agent process or cleared local cache does not hide a still-active allowance.
+          try {
+            await httpAdapter.syncAllowancesFromBackend(targetWalletId);
+          } catch (err) {
+            const message = err instanceof Error ? err.message : 'Unknown backend error.';
+            setError(`Unable to refresh authorised offline allowances: ${message}`);
+          }
+          [w, a, txs, pending, queue, sync] = await Promise.all([
+            service.getWalletState(targetWalletId),
+            service.listAllowances(targetWalletId),
+            service.getTransactionHistory(targetWalletId),
+            service.getPendingTransactions(targetWalletId),
+            service.getQueueItems(targetWalletId),
+            service.getSyncStatus(targetWalletId),
+          ]);
+          setWallet(w);
+          setAllowances(a);
+          setTransactions(txs);
+          setPendingTransactions(pending);
+          setQueueItems(queue);
+          setSyncStatus(sync);
         }
       }
     },
-    [httpAdapter, isEffectivelyOnline, service]
+    [backendAvailable, httpAdapter, service]
   );
 
   const bootstrapHttpSession = useCallback(async () => {
@@ -251,6 +491,7 @@ export function WalletProvider({
     setLoading(true);
     setError(null);
     if (!httpAdapter.hasSessionTokens()) {
+      writeCachedSessionMeta(null);
       setAuthUser(null);
       setLoading(false);
       return;
@@ -269,6 +510,7 @@ export function WalletProvider({
 
       const primary = walletsList[0]!;
       setWalletId(primary.id);
+      writeCachedSessionMeta({ user: me, walletId: primary.id });
 
       // Ensure local WalletEngine has the matching wallet initialized
       await httpAdapter.createWallet({
@@ -288,8 +530,26 @@ export function WalletProvider({
 
       await refreshWalletData(primary.id);
     } catch (err) {
-      setAuthUser(null);
-      setError(err instanceof Error ? err.message : 'Unable to restore session.');
+      const isAuthFailure =
+        err instanceof SecurityApiError && (err.status === 401 || err.status === 403);
+      const cached = readCachedSessionMeta();
+
+      if (!isAuthFailure && cached && httpAdapter.hasSessionTokens()) {
+        // Offline / backend-unreachable session restore: keep local Wallet Agent workflows operational
+        setAuthUser(cached.user);
+        setWalletId(cached.walletId);
+        await refreshWalletData(cached.walletId).catch(() => {
+          setError(
+            'Central backend is currently unreachable. Local offline wallet actions remain available if the Wallet Agent is running.'
+          );
+        });
+      } else {
+        if (isAuthFailure) {
+          writeCachedSessionMeta(null);
+        }
+        setAuthUser(null);
+        setError(err instanceof Error ? err.message : 'Unable to restore session.');
+      }
     } finally {
       setLoading(false);
     }
@@ -317,6 +577,14 @@ export function WalletProvider({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isHttpMode]);
+
+  useEffect(() => {
+    if (isHttpMode && authUser && backendAvailable) {
+      void refreshWalletData(walletId).catch(() => {
+        // Keep the local SQLite wallet usable if the backend drops during reconciliation.
+      });
+    }
+  }, [authUser, backendAvailable, isHttpMode, refreshWalletData, walletId]);
 
   const navigate = useCallback(
     (screen: AppScreen, options?: { sendPrefill?: SendPrefill | null }) => {
@@ -389,6 +657,7 @@ export function WalletProvider({
     setBusyAction('auth');
     try {
       await httpAdapter.logout();
+      writeCachedSessionMeta(null);
       setAuthUser(null);
       setWallet(null);
       setBackendBalance(null);
@@ -459,12 +728,18 @@ export function WalletProvider({
   );
 
   const reserveAuthorisedAllowance = useCallback(
-    (maxTotalMinor: number, maxTxMinor: number, ttlSeconds = 86400) => {
+    (maxTotalMinor: number, maxTxMinor: number, ttlSeconds = 86400, idempotencyKey?: string) => {
       if (!httpAdapter) {
         throw new Error('Authorised backend allowance reservation requires HTTP mode.');
       }
       return runAction('reserveAllowance', () =>
-        httpAdapter.reserveAuthorisedAllowance(walletId, maxTotalMinor, maxTxMinor, ttlSeconds)
+        httpAdapter.reserveAuthorisedAllowance(
+          walletId,
+          maxTotalMinor,
+          maxTxMinor,
+          ttlSeconds,
+          idempotencyKey
+        )
       );
     },
     [httpAdapter, runAction, walletId]
@@ -550,21 +825,114 @@ export function WalletProvider({
     [httpAdapter, runAction, wallet?.currency, walletId]
   );
 
+  const executeSynchronize = useCallback(
+    async (options?: { isAutoSync?: boolean }): Promise<SyncBatchResponse | null> => {
+      if (syncInFlightRef.current) {
+        return null;
+      }
+      syncInFlightRef.current = true;
+      setBusyAction('sync');
+      setError(null);
+      try {
+        if (httpAdapter) {
+          await httpAdapter.bindWalletAgentSession().catch(() => {});
+        }
+        const response = await service.synchronize(walletId);
+        setLastSyncResponse(response);
+        await refreshAll();
+        return response;
+      } catch (err) {
+        if (
+          err instanceof SecurityApiError &&
+          (err.errorCode === 'BACKEND_UNREACHABLE' ||
+            err.status === 502 ||
+            err.status === 503 ||
+            err.status === 504)
+        ) {
+          setBackendAvailable(false);
+        }
+        const baseMsg = err instanceof Error ? err.message : 'Synchronization failed.';
+        setError(
+          options?.isAutoSync
+            ? `Auto-sync retry deferred (${baseMsg}). Pending transactions remain safe locally.`
+            : baseMsg
+        );
+        if (!options?.isAutoSync) {
+          throw err;
+        }
+        return null;
+      } finally {
+        syncInFlightRef.current = false;
+        setBusyAction(null);
+      }
+    },
+    [httpAdapter, refreshAll, service, walletId]
+  );
+
   const synchronizeNow = useCallback(async () => {
     if (!isEffectivelyOnline) {
-      const msg = 'Device is currently offline. Connect to the internet before synchronizing.';
+      const msg =
+        'Device has no verified internet connectivity. Connect to the internet before synchronizing.';
       setError(msg);
       throw new Error(msg);
     }
-    return runAction('sync', async () => {
-      if (httpAdapter) {
-        await httpAdapter.bindWalletAgentSession().catch(() => {});
-      }
-      const response = await service.synchronize(walletId);
-      setLastSyncResponse(response);
-      return response;
-    });
-  }, [httpAdapter, isEffectivelyOnline, runAction, service, walletId]);
+    return executeSynchronize({ isAutoSync: false });
+  }, [executeSynchronize, isEffectivelyOnline]);
+
+  const hasPendingSyncWork = useMemo(() => {
+    if (pendingTransactions.length > 0) return true;
+    if (!syncStatus) return false;
+    return (
+      syncStatus.pending_sync_count +
+        syncStatus.submitted_count +
+        syncStatus.failed_sync_count +
+        syncStatus.awaiting_validation_count >
+      0
+    );
+  }, [pendingTransactions.length, syncStatus]);
+
+  useEffect(() => {
+    if (!initialProbeDone) {
+      return;
+    }
+
+    const currentEffectiveState: 'online' | 'offline' = isEffectivelyOnline ? 'online' : 'offline';
+    const prevEffectiveState = prevEffectiveOnlineRef.current;
+    const prevBackendState = prevBackendAvailableRef.current;
+
+    prevEffectiveOnlineRef.current = currentEffectiveState;
+    prevBackendAvailableRef.current = backendAvailable;
+
+    if (connectivityConfig?.autoSyncOnReconnect === false) {
+      return;
+    }
+    if (!isAuthenticated || !isEffectivelyOnline || !walletAgentAvailable || !backendAvailable) {
+      return;
+    }
+
+    const internetRestored =
+      prevEffectiveState === 'offline' && currentEffectiveState === 'online';
+    const backendRestored = prevBackendState === false && backendAvailable === true;
+
+    if (!internetRestored && !backendRestored) {
+      return;
+    }
+    if (!hasPendingSyncWork || syncInFlightRef.current || busyAction !== null) {
+      return;
+    }
+
+    void executeSynchronize({ isAutoSync: true });
+  }, [
+    backendAvailable,
+    busyAction,
+    connectivityConfig?.autoSyncOnReconnect,
+    executeSynchronize,
+    hasPendingSyncWork,
+    initialProbeDone,
+    isAuthenticated,
+    isEffectivelyOnline,
+    walletAgentAvailable,
+  ]);
 
   const recoverNow = useCallback(
     () =>
@@ -633,6 +1001,12 @@ export function WalletProvider({
     sendPrefill,
     clearSendPrefill: () => setSendPrefill(null),
     browserOnline,
+    internetOnline,
+    walletAgentAvailable,
+    backendAvailable,
+    connectivityChecking,
+    lastConnectivityCheckAt,
+    checkConnectivityNow,
     simulatedOffline,
     setSimulatedOffline,
     isEffectivelyOnline,

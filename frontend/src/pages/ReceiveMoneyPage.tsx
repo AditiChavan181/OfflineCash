@@ -1,10 +1,21 @@
-import { useMemo, useState } from 'react';
-import { AlertCircle, Check, Copy, QrCode, ShieldAlert, X } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { AlertCircle, Bluetooth, Check, Copy, QrCode, ShieldAlert, X } from 'lucide-react';
 import { EmptyState } from '../components/common/EmptyState';
 import { QrCodeDisplay } from '../components/common/QrCodeDisplay';
 import { StatusBadge } from '../components/common/StatusBadge';
 import { useWallet } from '../state/WalletContext';
-import { TransactionDirection, TransactionStatus } from '../types';
+import {
+  TransactionDirection,
+  TransactionStatus,
+  type IncomingTransactionResult,
+} from '../types';
+import {
+  detectBluetoothSupport,
+  discoverBluetoothDevice,
+  receivePayloadOverBluetooth,
+  type BluetoothCapabilityReport,
+  type BluetoothConnectionStatus,
+} from '../utils/bluetoothTransport';
 import { formatDateTime } from '../utils/format';
 import { formatCurrency, fromMinorUnits, toMinorUnits } from '../utils/money';
 
@@ -12,6 +23,7 @@ export function ReceiveMoneyPage() {
   const {
     wallet,
     transactions,
+    ingestIncomingPayload,
     confirmIncoming,
     rejectIncoming,
     busyAction,
@@ -22,6 +34,28 @@ export function ReceiveMoneyPage() {
   const [requestedAmount, setRequestedAmount] = useState('');
   const [requestNote, setRequestNote] = useState('');
   const [copiedId, setCopiedId] = useState(false);
+
+  const [bleCapability, setBleCapability] = useState<BluetoothCapabilityReport | null>(null);
+  const [bleReceiveStatus, setBleReceiveStatus] = useState<BluetoothConnectionStatus>('idle');
+  const [bleReceiveMessage, setBleReceiveMessage] = useState<string | null>(null);
+  const [bleIngestResult, setBleIngestResult] = useState<IncomingTransactionResult | null>(null);
+  const bleAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void detectBluetoothSupport().then((report) => {
+      if (active) {
+        setBleCapability(report);
+        if (!report.canActAsCentral) {
+          setBleReceiveStatus('unsupported');
+        }
+      }
+    });
+    return () => {
+      active = false;
+      bleAbortRef.current?.abort();
+    };
+  }, []);
 
   const incomingItems = useMemo(
     () =>
@@ -53,6 +87,59 @@ export function ReceiveMoneyPage() {
   }, [requestedAmount]);
 
   if (!wallet) return null;
+
+  const handleReceiveViaBluetooth = async () => {
+    setBleReceiveMessage(null);
+    setBleIngestResult(null);
+    const cap = await detectBluetoothSupport();
+    setBleCapability(cap);
+    if (!cap.canActAsCentral) {
+      setBleReceiveStatus('unsupported');
+      setBleReceiveMessage(cap.reason);
+      return;
+    }
+
+    bleAbortRef.current?.abort();
+    const controller = new AbortController();
+    bleAbortRef.current = controller;
+    setBleReceiveStatus('scanning');
+
+    try {
+      const device = await discoverBluetoothDevice({ signal: controller.signal });
+      setBleReceiveStatus('connecting');
+      const payload = await receivePayloadOverBluetooth({
+        device,
+        signal: controller.signal,
+      });
+      setBleReceiveStatus('transferring');
+      const res = await ingestIncomingPayload(payload);
+      setBleIngestResult(res);
+      if (res.accepted) {
+        setBleReceiveStatus('completed');
+        setBleReceiveMessage(
+          res.is_duplicate
+            ? `Duplicate transaction ${res.transaction?.transaction_id ?? payload.transaction_id} ignored safely.`
+            : `Verified and stored ${payload.transaction_id} as ${res.status} (not settled until online sync).`
+        );
+      } else {
+        setBleReceiveStatus('failed');
+        setBleReceiveMessage(res.reason ?? 'Incoming Bluetooth voucher was rejected.');
+      }
+    } catch (err) {
+      if (err instanceof DOMException && (err.name === 'AbortError' || err.name === 'NotFoundError')) {
+        setBleReceiveStatus('cancelled');
+        setBleReceiveMessage('Bluetooth receive cancelled or no peer selected.');
+      } else if (err instanceof Error && err.name === 'BluetoothTimeoutError') {
+        setBleReceiveStatus('timeout');
+        setBleReceiveMessage(err.message);
+      } else {
+        setBleReceiveStatus('failed');
+        setBleReceiveMessage(
+          err instanceof Error ? err.message : 'Bluetooth receive failed. Use QR Scanner fallback.'
+        );
+      }
+    }
+  };
 
   const qrPayload = JSON.stringify({
     type: 'OFFLINECASH_PAYMENT_REQUEST',
@@ -155,6 +242,93 @@ export function ReceiveMoneyPage() {
           >
             Scan / Import Incoming Payment Voucher
           </button>
+
+          <div
+            style={{
+              width: '100%',
+              border: '1px solid var(--oc-border)',
+              borderRadius: 12,
+              padding: 12,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 8,
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: 8,
+                flexWrap: 'wrap',
+              }}
+            >
+              <span style={{ fontWeight: 700, display: 'flex', alignItems: 'center', gap: 6 }}>
+                <Bluetooth size={16} color="var(--oc-purple-700)" />
+                Bluetooth Nearby Receive
+              </span>
+              <span
+                className={`oc-pill ${
+                  bleCapability?.canActAsCentral ? 'oc-pill-online' : 'oc-pill-offline'
+                }`}
+              >
+                {bleCapability?.canActAsCentral
+                  ? `Status: ${bleReceiveStatus}`
+                  : 'Bluetooth Unsupported'}
+              </span>
+            </div>
+
+            {!bleCapability?.canActAsCentral ? (
+              <div style={{ fontSize: '0.8rem', color: 'var(--oc-text-muted)' }}>
+                {bleCapability?.reason ??
+                  'Web Bluetooth is unsupported in this browser. Ask the sender to show a QR code and use Scan / Import above.'}
+              </div>
+            ) : (
+              <div className="oc-row-wrap">
+                <button
+                  type="button"
+                  className="oc-btn oc-btn-secondary oc-btn-sm"
+                  disabled={
+                    busyAction !== null ||
+                    bleReceiveStatus === 'scanning' ||
+                    bleReceiveStatus === 'connecting' ||
+                    bleReceiveStatus === 'transferring'
+                  }
+                  onClick={() => void handleReceiveViaBluetooth()}
+                >
+                  <Bluetooth size={14} />
+                  <span>
+                    {bleReceiveStatus === 'scanning'
+                      ? 'Scanning Bluetooth...'
+                      : bleReceiveStatus === 'connecting' || bleReceiveStatus === 'transferring'
+                        ? 'Receiving Voucher...'
+                        : 'Receive via Bluetooth'}
+                  </span>
+                </button>
+                {(bleReceiveStatus === 'scanning' ||
+                  bleReceiveStatus === 'connecting' ||
+                  bleReceiveStatus === 'transferring') && (
+                  <button
+                    type="button"
+                    className="oc-btn oc-btn-outline oc-btn-sm"
+                    onClick={() => bleAbortRef.current?.abort()}
+                  >
+                    Cancel
+                  </button>
+                )}
+              </div>
+            )}
+
+            {bleReceiveMessage && (
+              <div
+                className={`oc-banner ${
+                  bleIngestResult?.accepted ? 'oc-banner-success' : 'oc-banner-warning'
+                }`}
+              >
+                {bleReceiveMessage}
+              </div>
+            )}
+          </div>
         </div>
       </section>
 

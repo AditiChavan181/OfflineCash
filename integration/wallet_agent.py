@@ -13,6 +13,7 @@ from contextlib import asynccontextmanager
 from decimal import Decimal
 import os
 from pathlib import Path
+import secrets
 import sys
 from typing import Any, Optional
 import uuid
@@ -48,7 +49,7 @@ from offline_wallet.models.transaction import (  # noqa: E402
 from offlinecash_security.config import SecuritySettings  # noqa: E402
 from offlinecash_security.exceptions import SecurityError  # noqa: E402
 
-from integration.backend_adapter import HttpBackendAdapter  # noqa: E402
+from integration.backend_adapter import BackendHttpError, HttpBackendAdapter  # noqa: E402
 from integration.communication_adapter import WebCommunicationAdapter  # noqa: E402
 from integration.security_adapter import OfflineSecurityAdapter  # noqa: E402
 
@@ -98,6 +99,10 @@ class RejectIncomingBody(BaseModel):
 
 class ParseSmsBody(BaseModel):
     sms_text: str
+
+
+class ParseBluetoothBody(BaseModel):
+    bluetooth_payload: str
 
 
 class SimulatedAllowanceBody(BaseModel):
@@ -305,7 +310,7 @@ def create_wallet_agent_app(
 
     @app.post("/wallet/v1/wallets/{wallet_id}/allowances/reserve", status_code=201)
     def reserve_allowance(wallet_id: str, body: ReserveLocalAllowanceBody) -> JSONResponse:
-        idemp = body.idempotency_key or f"allow-{uuid.uuid4().hex[:16]}"
+        idemp = body.idempotency_key or f"allow-{secrets.token_hex(12)}"
         try:
             backend_adapter.sync_issuer_keys()
             payload = backend_adapter.reserve_allowance(
@@ -315,6 +320,8 @@ def create_wallet_agent_app(
                 ttl_seconds=body.ttl_seconds,
                 idempotency_key=idemp,
             )
+        except BackendHttpError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         allowance = engine.grant_offline_allowance(payload)
@@ -362,6 +369,20 @@ def create_wallet_agent_app(
     @app.post("/wallet/v1/communication/sms/parse")
     def parse_sms_payload(body: ParseSmsBody) -> JSONResponse:
         parsed = comm_adapter.parse_sms_payload(body.sms_text)
+        return _json(parsed)
+
+    @app.get("/wallet/v1/transactions/{transaction_id}/bluetooth")
+    def get_outgoing_bluetooth(transaction_id: str) -> dict[str, Any]:
+        env = engine.prepare_outgoing_envelope(transaction_id, channel=TransportChannel.BLUETOOTH)
+        return {
+            "transaction_id": transaction_id,
+            "bluetooth_payload": comm_adapter.encode_bluetooth_payload(env),
+            "envelope": env.model_dump(mode="json"),
+        }
+
+    @app.post("/wallet/v1/communication/bluetooth/parse")
+    def parse_bluetooth_payload(body: ParseBluetoothBody) -> JSONResponse:
+        parsed = comm_adapter.parse_bluetooth_payload(body.bluetooth_payload)
         return _json(parsed)
 
     @app.post("/wallet/v1/transactions/{transaction_id}/delivery-receipt")

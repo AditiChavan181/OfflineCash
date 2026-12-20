@@ -13,6 +13,11 @@ export function SyncCentrePage() {
     lastSyncResponse,
     lastRecoveryReport,
     isEffectivelyOnline,
+    internetOnline,
+    walletAgentAvailable,
+    backendAvailable,
+    connectivityChecking,
+    checkConnectivityNow,
     synchronizeNow,
     recoverNow,
     openTransactionDetail,
@@ -76,12 +81,16 @@ export function SyncCentrePage() {
           <div className="oc-stat-tile">
             <div className="oc-stat-label">Last Sync Time</div>
             <div style={{ fontWeight: 700, fontSize: '0.88rem' }}>
-              {formatDateTime(syncStatus?.last_sync_at)}
+              {syncStatus?.last_sync_at
+                ? formatDateTime(syncStatus.last_sync_at)
+                : 'Not synced yet'}
             </div>
           </div>
           <div className="oc-stat-tile">
             <div className="oc-stat-label">Pending Sync</div>
-            <div className="oc-stat-value">{syncStatus?.pending_sync_count ?? 0}</div>
+            <div className="oc-stat-value">
+              {(syncStatus?.pending_sync_count ?? 0) + (syncStatus?.submitted_count ?? 0)}
+            </div>
           </div>
           <div className="oc-stat-tile">
             <div className="oc-stat-label">Failed Sync</div>
@@ -99,13 +108,46 @@ export function SyncCentrePage() {
             <div className="oc-stat-label">Provisional / Unsettled</div>
             <div className="oc-stat-value">{syncStatus?.incoming_provisional_count ?? 0}</div>
           </div>
+          <div className="oc-stat-tile">
+            <div className="oc-stat-label">Awaiting Settlement</div>
+            <div className="oc-stat-value">{syncStatus?.awaiting_validation_count ?? 0}</div>
+          </div>
+        </div>
+
+        <div
+          className="oc-row-wrap"
+          style={{ marginBottom: 14, gap: 8, fontSize: '0.78rem' }}
+          aria-label="Connectivity diagnostics"
+        >
+          <span className={`oc-pill ${internetOnline && isEffectivelyOnline ? 'oc-pill-online' : 'oc-pill-offline'}`}>
+            Internet: {isEffectivelyOnline ? 'Online' : 'Offline'}
+          </span>
+          <span className={`oc-pill ${walletAgentAvailable ? 'oc-pill-online' : 'oc-pill-offline'}`}>
+            Local Wallet Agent: {walletAgentAvailable ? 'Available' : 'Unavailable'}
+          </span>
+          <span className={`oc-pill ${backendAvailable ? 'oc-pill-online' : 'oc-pill-offline'}`}>
+            Central Backend: {backendAvailable ? 'Reachable' : 'Unreachable'}
+          </span>
+          <button
+            type="button"
+            className="oc-btn oc-btn-outline oc-btn-sm"
+            disabled={connectivityChecking}
+            onClick={() => void checkConnectivityNow()}
+          >
+            {connectivityChecking ? 'Checking...' : 'Check Connectivity'}
+          </button>
         </div>
 
         <div className="oc-row-wrap">
           <button
             type="button"
             className="oc-btn oc-btn-primary"
-            disabled={!isEffectivelyOnline || busyAction !== null}
+            disabled={
+            !isEffectivelyOnline ||
+            !backendAvailable ||
+            !walletAgentAvailable ||
+            busyAction !== null
+          }
             onClick={() => void handleSync()}
           >
             <RefreshCw size={16} />

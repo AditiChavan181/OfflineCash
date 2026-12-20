@@ -4,6 +4,7 @@ import hashlib
 import uuid
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from offlinecash_backend.banking.base import BankProvider
@@ -110,23 +111,42 @@ class BankService:
         self, db: Session, user: UserModel, req: BankDepositRequest
     ) -> WalletTransactionResponse:
         acct = self._get_owned_bank_account(db, req.linked_bank_account_id, user)
+        def _check_existing_deposit(row: WalletTransactionModel | None) -> WalletTransactionResponse | None:
+            if row is None:
+                return None
+            if (
+                row.tx_type != "TOPUP_BANK"
+                or row.amount_minor != req.amount_minor
+                or row.recipient_wallet_id != acct.wallet_id
+                or row.currency != req.currency
+            ):
+                raise IdempotencyConflictError("Deposit idempotency key reused with different parameters")
+            return WalletService._to_tx_response(row)
+
         existing = db.execute(
             select(WalletTransactionModel).where(
                 WalletTransactionModel.idempotency_key == req.idempotency_key
             )
         ).scalar_one_or_none()
-        if existing is not None:
-            if existing.amount_minor != req.amount_minor or existing.recipient_wallet_id != acct.wallet_id:
-                raise IdempotencyConflictError("Deposit idempotency key reused with different parameters")
-            return WalletService._to_tx_response(existing)
+        if (cached := _check_existing_deposit(existing)) is not None:
+            return cached
 
-        tx_id = "bdep-" + hashlib.sha256(req.idempotency_key.encode("utf-8")).hexdigest()[:16]
         wallet = LedgerService.lock_wallets(db, [acct.wallet_id])[acct.wallet_id]
+        # Re-check after acquiring the wallet row lock so concurrent duplicate retries stay idempotent.
+        existing = db.execute(
+            select(WalletTransactionModel).where(
+                WalletTransactionModel.idempotency_key == req.idempotency_key
+            )
+        ).scalar_one_or_none()
+        if (cached := _check_existing_deposit(existing)) is not None:
+            return cached
+
         if wallet.currency != req.currency:
             raise ValidationDomainError(f"Currency mismatch: wallet is {wallet.currency}, got {req.currency}")
         if wallet.status != "ACTIVE":
             raise ValidationDomainError(f"Wallet {wallet.id} is {wallet.status}")
 
+        tx_id = "bdep-" + hashlib.sha256(req.idempotency_key.encode("utf-8")).hexdigest()[:16]
         ext = self._provider.execute_inbound_collection(
             external_account_ref=acct.external_account_ref,
             amount_minor=req.amount_minor,
@@ -136,58 +156,75 @@ class BankService:
         )
         now = utc_now()
 
-        LedgerService.deposit_from_bank(
-            db,
-            wallet_id=acct.wallet_id,
-            amount_minor=req.amount_minor,
-            currency=req.currency,
-            tx_id=tx_id,
-            idempotency_key=f"bank_dep:{req.idempotency_key}",
-        )
-        wtx = WalletTransactionModel(
-            tx_id=tx_id,
-            idempotency_key=req.idempotency_key,
-            tx_type="TOPUP_BANK",
-            sender_wallet_id=None,
-            recipient_wallet_id=acct.wallet_id,
-            claimed_recipient_id=acct.wallet_id,
-            amount_minor=req.amount_minor,
-            currency=req.currency,
-            status="SETTLED" if ext.status == "POSTED" else "PENDING",
-            created_at=now,
-            settled_at=now if ext.status == "POSTED" else None,
-            updated_at=now,
-        )
-        db.add(wtx)
-        db.flush()
+        try:
+            # Persist canonical WalletTransactionModel before journal_entries insertion so FK succeeds.
+            wtx = WalletTransactionModel(
+                tx_id=tx_id,
+                idempotency_key=req.idempotency_key,
+                tx_type="TOPUP_BANK",
+                sender_wallet_id=None,
+                recipient_wallet_id=acct.wallet_id,
+                claimed_recipient_id=acct.wallet_id,
+                amount_minor=req.amount_minor,
+                currency=req.currency,
+                status="SETTLED" if ext.status == "POSTED" else "PENDING",
+                created_at=now,
+                settled_at=now if ext.status == "POSTED" else None,
+                updated_at=now,
+            )
+            db.add(wtx)
+            db.flush()
 
-        btx = BankTransactionModel(
-            id=f"btx-{uuid.uuid4().hex[:16]}",
-            linked_bank_account_id=acct.id,
-            wallet_id=acct.wallet_id,
-            wallet_tx_id=wtx.tx_id,
-            provider_code=acct.provider_code,
-            external_bank_tx_id=ext.external_bank_tx_id,
-            direction="DEPOSIT",
-            amount_minor=ext.amount_minor,
-            currency=ext.currency,
-            bank_status=ext.status,
-            reconciliation_status="UNMATCHED",
-            raw_metadata=ext.metadata,
-            occurred_at=ensure_utc(ext.occurred_at),
-            imported_at=now,
-        )
-        db.add(btx)
-        record_backend_audit(
-            db,
-            actor_user_id=user.id,
-            action="BANK_DEPOSIT",
-            resource_type="wallet_transaction",
-            resource_id=tx_id,
-            outcome=wtx.status,
-            details={"amount_minor": req.amount_minor, "external_bank_tx_id": ext.external_bank_tx_id},
-        )
-        db.commit()
+            LedgerService.deposit_from_bank(
+                db,
+                wallet_id=acct.wallet_id,
+                amount_minor=req.amount_minor,
+                currency=req.currency,
+                tx_id=wtx.tx_id,
+                idempotency_key=f"bank_dep:{req.idempotency_key}",
+            )
+
+            btx = BankTransactionModel(
+                id=f"btx-{uuid.uuid4().hex[:16]}",
+                linked_bank_account_id=acct.id,
+                wallet_id=acct.wallet_id,
+                wallet_tx_id=wtx.tx_id,
+                provider_code=acct.provider_code,
+                external_bank_tx_id=ext.external_bank_tx_id,
+                direction="DEPOSIT",
+                amount_minor=ext.amount_minor,
+                currency=ext.currency,
+                bank_status=ext.status,
+                reconciliation_status="UNMATCHED",
+                raw_metadata=ext.metadata,
+                occurred_at=ensure_utc(ext.occurred_at),
+                imported_at=now,
+            )
+            db.add(btx)
+            record_backend_audit(
+                db,
+                actor_user_id=user.id,
+                action="BANK_DEPOSIT",
+                resource_type="wallet_transaction",
+                resource_id=wtx.tx_id,
+                outcome=wtx.status,
+                details={"amount_minor": req.amount_minor, "external_bank_tx_id": ext.external_bank_tx_id},
+            )
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            concurrent_row = db.execute(
+                select(WalletTransactionModel).where(
+                    WalletTransactionModel.idempotency_key == req.idempotency_key
+                )
+            ).scalar_one_or_none()
+            if (cached := _check_existing_deposit(concurrent_row)) is not None:
+                return cached
+            raise
+        except Exception:
+            db.rollback()
+            raise
+
         db.refresh(wtx)
         return WalletService._to_tx_response(wtx)
 
@@ -195,79 +232,118 @@ class BankService:
         self, db: Session, user: UserModel, req: BankWithdrawalRequest
     ) -> WalletTransactionResponse:
         acct = self._get_owned_bank_account(db, req.linked_bank_account_id, user)
+        def _check_existing_wdr(row: WalletTransactionModel | None) -> WalletTransactionResponse | None:
+            if row is None:
+                return None
+            if (
+                row.tx_type != "WITHDRAW_BANK"
+                or row.amount_minor != req.amount_minor
+                or row.sender_wallet_id != acct.wallet_id
+                or row.currency != req.currency
+            ):
+                raise IdempotencyConflictError("Withdrawal idempotency key reused with different parameters")
+            return WalletService._to_tx_response(row)
+
         existing = db.execute(
             select(WalletTransactionModel).where(
                 WalletTransactionModel.idempotency_key == req.idempotency_key
             )
         ).scalar_one_or_none()
-        if existing is not None:
-            if existing.amount_minor != req.amount_minor or existing.sender_wallet_id != acct.wallet_id:
-                raise IdempotencyConflictError("Withdrawal idempotency key reused with different parameters")
-            return WalletService._to_tx_response(existing)
+        if (cached := _check_existing_wdr(existing)) is not None:
+            return cached
+
+        LedgerService.lock_wallets(db, [acct.wallet_id])
+        existing = db.execute(
+            select(WalletTransactionModel).where(
+                WalletTransactionModel.idempotency_key == req.idempotency_key
+            )
+        ).scalar_one_or_none()
+        if (cached := _check_existing_wdr(existing)) is not None:
+            return cached
 
         tx_id = "bwdr-" + hashlib.sha256(req.idempotency_key.encode("utf-8")).hexdigest()[:16]
         now = utc_now()
 
-        # Debit wallet first inside DB transaction; only commit after provider succeeds!
-        LedgerService.withdraw_to_bank(
-            db,
-            wallet_id=acct.wallet_id,
-            amount_minor=req.amount_minor,
-            currency=req.currency,
-            tx_id=tx_id,
-            idempotency_key=f"bank_wdr:{req.idempotency_key}",
-        )
-        ext = self._provider.execute_outbound_payout(
-            external_account_ref=acct.external_account_ref,
-            amount_minor=req.amount_minor,
-            currency=req.currency,
-            idempotency_key=req.idempotency_key,
-            wallet_tx_reference=tx_id,
-        )
+        try:
+            # Flush canonical WalletTransactionModel first so journal_entries.tx_id FK succeeds.
+            wtx = WalletTransactionModel(
+                tx_id=tx_id,
+                idempotency_key=req.idempotency_key,
+                tx_type="WITHDRAW_BANK",
+                sender_wallet_id=acct.wallet_id,
+                recipient_wallet_id=None,
+                amount_minor=req.amount_minor,
+                currency=req.currency,
+                status="PENDING",
+                created_at=now,
+                settled_at=None,
+                updated_at=now,
+            )
+            db.add(wtx)
+            db.flush()
 
-        wtx = WalletTransactionModel(
-            tx_id=tx_id,
-            idempotency_key=req.idempotency_key,
-            tx_type="WITHDRAW_BANK",
-            sender_wallet_id=acct.wallet_id,
-            recipient_wallet_id=None,
-            amount_minor=req.amount_minor,
-            currency=req.currency,
-            status="SETTLED" if ext.status == "POSTED" else "PENDING",
-            created_at=now,
-            settled_at=now if ext.status == "POSTED" else None,
-            updated_at=now,
-        )
-        db.add(wtx)
-        db.flush()
+            # Debit wallet first inside DB transaction; only commit after provider succeeds!
+            LedgerService.withdraw_to_bank(
+                db,
+                wallet_id=acct.wallet_id,
+                amount_minor=req.amount_minor,
+                currency=req.currency,
+                tx_id=wtx.tx_id,
+                idempotency_key=f"bank_wdr:{req.idempotency_key}",
+            )
+            ext = self._provider.execute_outbound_payout(
+                external_account_ref=acct.external_account_ref,
+                amount_minor=req.amount_minor,
+                currency=req.currency,
+                idempotency_key=req.idempotency_key,
+                wallet_tx_reference=wtx.tx_id,
+            )
 
-        btx = BankTransactionModel(
-            id=f"btx-{uuid.uuid4().hex[:16]}",
-            linked_bank_account_id=acct.id,
-            wallet_id=acct.wallet_id,
-            wallet_tx_id=wtx.tx_id,
-            provider_code=acct.provider_code,
-            external_bank_tx_id=ext.external_bank_tx_id,
-            direction="WITHDRAWAL",
-            amount_minor=ext.amount_minor,
-            currency=ext.currency,
-            bank_status=ext.status,
-            reconciliation_status="UNMATCHED",
-            raw_metadata=ext.metadata,
-            occurred_at=ensure_utc(ext.occurred_at),
-            imported_at=now,
-        )
-        db.add(btx)
-        record_backend_audit(
-            db,
-            actor_user_id=user.id,
-            action="BANK_WITHDRAWAL",
-            resource_type="wallet_transaction",
-            resource_id=tx_id,
-            outcome=wtx.status,
-            details={"amount_minor": req.amount_minor, "external_bank_tx_id": ext.external_bank_tx_id},
-        )
-        db.commit()
+            wtx.status = "SETTLED" if ext.status == "POSTED" else "PENDING"
+            wtx.settled_at = now if ext.status == "POSTED" else None
+            wtx.updated_at = utc_now()
+
+            btx = BankTransactionModel(
+                id=f"btx-{uuid.uuid4().hex[:16]}",
+                linked_bank_account_id=acct.id,
+                wallet_id=acct.wallet_id,
+                wallet_tx_id=wtx.tx_id,
+                provider_code=acct.provider_code,
+                external_bank_tx_id=ext.external_bank_tx_id,
+                direction="WITHDRAWAL",
+                amount_minor=ext.amount_minor,
+                currency=ext.currency,
+                bank_status=ext.status,
+                reconciliation_status="UNMATCHED",
+                raw_metadata=ext.metadata,
+                occurred_at=ensure_utc(ext.occurred_at),
+                imported_at=now,
+            )
+            db.add(btx)
+            record_backend_audit(
+                db,
+                actor_user_id=user.id,
+                action="BANK_WITHDRAWAL",
+                resource_type="wallet_transaction",
+                resource_id=wtx.tx_id,
+                outcome=wtx.status,
+                details={"amount_minor": req.amount_minor, "external_bank_tx_id": ext.external_bank_tx_id},
+            )
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            concurrent_row = db.execute(
+                select(WalletTransactionModel).where(
+                    WalletTransactionModel.idempotency_key == req.idempotency_key
+                )
+            ).scalar_one_or_none()
+            if (cached := _check_existing_wdr(concurrent_row)) is not None:
+                return cached
+            raise
+        except Exception:
+            db.rollback()
+            raise
+
         db.refresh(wtx)
         return WalletService._to_tx_response(wtx)
 

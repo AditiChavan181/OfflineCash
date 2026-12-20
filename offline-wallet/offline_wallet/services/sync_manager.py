@@ -529,11 +529,16 @@ class SyncManager:
                 queue_type=QueueType.SYNC,
                 statuses={QueueStatus.SUBMITTED},
             )
-            sync_failed = self._queue.list_items(
+            sync_failed_items = self._queue.list_items(
                 conn,
                 wallet_id,
                 queue_type=QueueType.SYNC,
                 statuses={QueueStatus.FAILED, QueueStatus.DEAD_LETTER},
+            )
+            failed_txns = self._txn_repo.list_by_wallet(
+                conn,
+                wallet_id,
+                statuses={TransactionStatus.REJECTED, TransactionStatus.EXPIRED},
             )
             awaiting_validation = self._queue.list_items(
                 conn,
@@ -558,7 +563,10 @@ class SyncManager:
                 pending_delivery_count=len(delivery_items),
                 pending_sync_count=len(sync_pending),
                 submitted_count=len(sync_submitted),
-                failed_sync_count=len(sync_failed),
+                failed_sync_count=len(
+                    {item.transaction_id for item in sync_failed_items}
+                    | {txn.transaction_id for txn in failed_txns}
+                ),
                 awaiting_validation_count=len(awaiting_validation),
                 incoming_provisional_count=len(provisional_txns),
                 disputed_count=len(disputed_txns),

@@ -171,6 +171,7 @@ def test_15_backend_rejects_transaction_releases_pending_and_allowance(
     assert state.total_outgoing_pending == Decimal("0.00")
     assert state.available_offline_balance == Decimal("800.00")
     assert state.settled_outgoing_total == Decimal("0.00")
+    assert engine.get_sync_status("WALLET_ADITI").failed_sync_count == 1
     assert engine.verify_wallet_consistency("WALLET_ADITI") == []
 
 

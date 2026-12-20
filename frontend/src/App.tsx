@@ -11,7 +11,7 @@ import { SendMoneyPage } from './pages/SendMoneyPage';
 import { SyncCentrePage } from './pages/SyncCentrePage';
 import { TransactionHistoryPage } from './pages/TransactionHistoryPage';
 import type { OfflineCashService } from './services';
-import { WalletProvider, useWallet } from './state/WalletContext';
+import { WalletProvider, useWallet, type ConnectivityConfig } from './state/WalletContext';
 
 function ScreenRouter() {
   const { activeScreen, error, clearError } = useWallet();
@@ -67,9 +67,21 @@ function AuthenticatedShell() {
   );
 }
 
-export function App({ serviceOverride }: { serviceOverride?: OfflineCashService }) {
+export function App({
+  serviceOverride,
+  walletId,
+  connectivityConfig,
+}: {
+  serviceOverride?: OfflineCashService;
+  walletId?: string;
+  connectivityConfig?: ConnectivityConfig;
+}) {
   return (
-    <WalletProvider serviceOverride={serviceOverride}>
+    <WalletProvider
+      serviceOverride={serviceOverride}
+      walletId={walletId}
+      connectivityConfig={connectivityConfig}
+    >
       <AuthenticatedShell />
     </WalletProvider>
   );

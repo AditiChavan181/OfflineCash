@@ -336,8 +336,22 @@ class SyncService:
                     reason=ver_result.double_spend.reason,
                 )
 
-            # Accepted by SecurityEngine -> atomically post double-entry ledger & update allowance!
+            # Accepted by SecurityEngine -> atomically upsert wallet_transaction, post double-entry ledger & update allowance!
             try:
+                # Upsert & flush WalletTransactionModel first so journal_entries.tx_id FK succeeds.
+                self._upsert_wallet_tx(
+                    db,
+                    signed_tx=signed_tx,
+                    tx_hash=ver_result.tx_hash,
+                    status="SETTLED",
+                    failure_code=None,
+                    failure_reason=None,
+                    fraud_score=ver_result.fraud.score,
+                    double_spend_verdict=ver_result.double_spend.verdict.value,
+                    audit_entry_hash=ver_result.audit_entry_hash,
+                    settled_at=check_time,
+                    now=check_time,
+                )
                 LedgerService.settle_offline_transfer(
                     db,
                     sender_wallet_id=tx.wallet_id,
@@ -353,20 +367,6 @@ class SyncService:
                 allowance_row.reserved_remaining_minor -= tx.amount_minor
                 if allowance_row.reserved_remaining_minor == 0:
                     allowance_row.status = "EXHAUSTED"
-
-                self._upsert_wallet_tx(
-                    db,
-                    signed_tx=signed_tx,
-                    tx_hash=ver_result.tx_hash,
-                    status="SETTLED",
-                    failure_code=None,
-                    failure_reason=None,
-                    fraud_score=ver_result.fraud.score,
-                    double_spend_verdict=ver_result.double_spend.verdict.value,
-                    audit_entry_hash=ver_result.audit_entry_hash,
-                    settled_at=check_time,
-                    now=check_time,
-                )
                 record_backend_audit(
                     db,
                     actor_user_id=user.id,

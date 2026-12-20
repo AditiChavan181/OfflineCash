@@ -37,6 +37,9 @@ function normalizeIso(val: unknown): string | null {
 }
 
 function decodeOc1SmsPayload(rawText: string): string | null {
+  if (rawText.startsWith('OCBLE1:')) {
+    return rawText.slice(7).trim() || null;
+  }
   if (!rawText.startsWith('OC1:')) return rawText;
   const body = rawText.slice(4).trim();
   if (!body) return null;
@@ -66,9 +69,15 @@ export function parseAndValidateQrPayload(rawText: string): ParsedQrScanResult {
   }
 
   const isSms = trimmed.startsWith('OC1:');
+  const isBlePacket = trimmed.startsWith('OCBLE1:');
   const jsonText = decodeOc1SmsPayload(trimmed);
   if (jsonText === null) {
-    return { ok: false, error: 'Corrupted or invalid OC1 SMS payload encoding.' };
+    return {
+      ok: false,
+      error: isBlePacket
+        ? 'Corrupted or invalid OCBLE1 Bluetooth packet.'
+        : 'Corrupted or invalid OC1 SMS payload encoding.',
+    };
   }
 
   let parsed: unknown;
@@ -166,9 +175,11 @@ export function parseAndValidateQrPayload(rawText: string): ParsedQrScanResult {
   const channelRaw = asNonEmptyString(obj.channel)?.toUpperCase();
   const channel = isSms
     ? TransportChannel.SMS
-    : channelRaw && VALID_CHANNELS.has(channelRaw)
-      ? (channelRaw as TransportChannel)
-      : TransportChannel.QR;
+    : isBlePacket
+      ? TransportChannel.BLUETOOTH
+      : channelRaw && VALID_CHANNELS.has(channelRaw)
+        ? (channelRaw as TransportChannel)
+        : TransportChannel.QR;
 
   const expiresAt =
     obj.expires_at === undefined || obj.expires_at === null ? null : normalizeIso(obj.expires_at);

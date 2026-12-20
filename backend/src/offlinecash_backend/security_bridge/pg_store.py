@@ -207,9 +207,10 @@ class SQLAlchemySecurityStore:
                         seen_at=ensure_utc(seen_at),
                     )
                     .on_conflict_do_nothing(index_elements=["wallet_id", "nonce"])
+                    .returning(SecSeenNonceModel.nonce)
                 )
-                result = session.execute(stmt)
-                return (result.rowcount or 0) == 1
+                inserted_nonce = session.execute(stmt).scalar_one_or_none()
+                return inserted_nonce is not None
 
             try:
                 with session.begin_nested():

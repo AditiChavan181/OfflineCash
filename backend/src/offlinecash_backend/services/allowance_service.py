@@ -4,6 +4,7 @@ import hashlib
 
 from offlinecash_security.schemas import SignedOfflineAllowance
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from offlinecash_backend.config import BackendSettings
@@ -49,99 +50,116 @@ class AllowanceService:
             f"{req.wallet_id}:{req.idempotency_key}".encode("utf-8")
         ).hexdigest()[:16]
 
-        existing = db.get(OfflineAllowanceModel, allowance_id)
-        if existing is not None:
+        def _check_existing(row: OfflineAllowanceModel | None) -> AllowanceResponse | None:
+            if row is None:
+                return None
             if (
-                existing.wallet_id != req.wallet_id
-                or existing.device_id != req.device_id
-                or existing.max_total_minor != req.max_total_minor
-                or existing.max_tx_minor != req.max_tx_minor
+                row.wallet_id != req.wallet_id
+                or row.device_id != req.device_id
+                or row.max_total_minor != req.max_total_minor
+                or row.max_tx_minor != req.max_tx_minor
             ):
                 raise IdempotencyConflictError("Allowance idempotency key reused with different parameters")
-            return self._to_response(existing)
+            return self._to_response(row)
+
+        if (cached := _check_existing(db.get(OfflineAllowanceModel, allowance_id))) is not None:
+            return cached
 
         now = utc_now()
-        with bind_security_session(db):
-            self._sec.devices.get_active_device(
-                req.device_id,
-                expected_wallet_id=req.wallet_id,
-                now=now,
-            )
+        try:
+            with bind_security_session(db):
+                self._sec.devices.get_active_device(
+                    req.device_id,
+                    expected_wallet_id=req.wallet_id,
+                    now=now,
+                )
 
-            wallets = LedgerService.lock_wallets(db, [req.wallet_id])
-            wallet = wallets[req.wallet_id]
-            epoch = wallet.next_allowance_epoch
+                wallets = LedgerService.lock_wallets(db, [req.wallet_id])
+                if (cached := _check_existing(db.get(OfflineAllowanceModel, allowance_id))) is not None:
+                    return cached
 
-            LedgerService.reserve_for_offline_allowance(
-                db,
-                wallet_id=wallet.id,
-                amount_minor=req.max_total_minor,
-                currency=wallet.currency,
-                allowance_id=allowance_id,
-                idempotency_key=f"reserve:{req.idempotency_key}",
-            )
+                wallet = wallets[req.wallet_id]
+                epoch = wallet.next_allowance_epoch
 
-            issuer_meta = self._sec.keystore.ensure_active_issuer_key(
-                self._settings.default_issuer_owner_id
-            )
-            signed = self._sec.allowances.issue_allowance(
-                allowance_id=allowance_id,
-                wallet_id=wallet.id,
-                device_id=req.device_id,
-                allowance_epoch=epoch,
-                issuer_kid=issuer_meta.kid,
-                max_total_minor=req.max_total_minor,
-                max_tx_minor=req.max_tx_minor,
-                currency=wallet.currency,
-                ttl_seconds=req.ttl_seconds,
-                now=now,
-            )
+                LedgerService.reserve_for_offline_allowance(
+                    db,
+                    wallet_id=wallet.id,
+                    amount_minor=req.max_total_minor,
+                    currency=wallet.currency,
+                    allowance_id=allowance_id,
+                    idempotency_key=f"reserve:{req.idempotency_key}",
+                )
 
-            wallet.next_allowance_epoch = epoch + 1
-            row = OfflineAllowanceModel(
-                allowance_id=allowance_id,
-                wallet_id=wallet.id,
-                device_id=req.device_id,
-                allowance_epoch=epoch,
-                currency=wallet.currency,
-                max_total_minor=req.max_total_minor,
-                max_tx_minor=req.max_tx_minor,
-                consumed_minor=0,
-                reserved_remaining_minor=req.max_total_minor,
-                issuer_kid=issuer_meta.kid,
-                signed_allowance_json=signed.model_dump(mode="json"),
-                status="ACTIVE",
-                issued_at=signed.payload.issued_at,
-                expires_at=signed.payload.expires_at,
-            )
-            db.add(row)
-            self._sec.audit.log_event(
-                event_type="ALLOWANCE_ISSUED",
-                actor_id=wallet.id,
-                outcome="ISSUED",
-                details={
-                    "allowance_id": allowance_id,
-                    "device_id": req.device_id,
-                    "allowance_epoch": epoch,
-                    "max_total_minor": req.max_total_minor,
-                    "max_tx_minor": req.max_tx_minor,
-                },
-                now=now,
-            )
-            record_backend_audit(
-                db,
-                actor_user_id=user.id,
-                action="ALLOWANCE_RESERVED",
-                resource_type="offline_allowance",
-                resource_id=allowance_id,
-                outcome="ACTIVE",
-                details={
-                    "wallet_id": wallet.id,
-                    "allowance_epoch": epoch,
-                    "max_total_minor": req.max_total_minor,
-                },
-            )
-        db.commit()
+                issuer_meta = self._sec.keystore.ensure_active_issuer_key(
+                    self._settings.default_issuer_owner_id
+                )
+                signed = self._sec.allowances.issue_allowance(
+                    allowance_id=allowance_id,
+                    wallet_id=wallet.id,
+                    device_id=req.device_id,
+                    allowance_epoch=epoch,
+                    issuer_kid=issuer_meta.kid,
+                    max_total_minor=req.max_total_minor,
+                    max_tx_minor=req.max_tx_minor,
+                    currency=wallet.currency,
+                    ttl_seconds=req.ttl_seconds,
+                    now=now,
+                )
+
+                wallet.next_allowance_epoch = epoch + 1
+                row = OfflineAllowanceModel(
+                    allowance_id=allowance_id,
+                    wallet_id=wallet.id,
+                    device_id=req.device_id,
+                    allowance_epoch=epoch,
+                    currency=wallet.currency,
+                    max_total_minor=req.max_total_minor,
+                    max_tx_minor=req.max_tx_minor,
+                    consumed_minor=0,
+                    reserved_remaining_minor=req.max_total_minor,
+                    issuer_kid=issuer_meta.kid,
+                    signed_allowance_json=signed.model_dump(mode="json"),
+                    status="ACTIVE",
+                    issued_at=signed.payload.issued_at,
+                    expires_at=signed.payload.expires_at,
+                )
+                db.add(row)
+                self._sec.audit.log_event(
+                    event_type="ALLOWANCE_ISSUED",
+                    actor_id=wallet.id,
+                    outcome="ISSUED",
+                    details={
+                        "allowance_id": allowance_id,
+                        "device_id": req.device_id,
+                        "allowance_epoch": epoch,
+                        "max_total_minor": req.max_total_minor,
+                        "max_tx_minor": req.max_tx_minor,
+                    },
+                    now=now,
+                )
+                record_backend_audit(
+                    db,
+                    actor_user_id=user.id,
+                    action="ALLOWANCE_RESERVED",
+                    resource_type="offline_allowance",
+                    resource_id=allowance_id,
+                    outcome="ACTIVE",
+                    details={
+                        "wallet_id": wallet.id,
+                        "allowance_epoch": epoch,
+                        "max_total_minor": req.max_total_minor,
+                    },
+                )
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            if (cached := _check_existing(db.get(OfflineAllowanceModel, allowance_id))) is not None:
+                return cached
+            raise
+        except Exception:
+            db.rollback()
+            raise
+
         db.refresh(row)
         return self._to_response(row)
 

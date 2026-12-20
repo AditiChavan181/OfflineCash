@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import jsQR from 'jsqr';
 import { Camera, CameraOff, CheckCircle2, FileText, QrCode, ShieldAlert } from 'lucide-react';
 import { StatusBadge } from '../components/common/StatusBadge';
 import { useWallet } from '../state/WalletContext';
@@ -9,6 +8,7 @@ import {
 } from '../types';
 import { formatCurrency } from '../utils/money';
 import { parseAndValidateQrPayload, type ParsedQrScanResult } from '../utils/payloadValidation';
+import { decodeQrImageData } from '../utils/qrDecoder';
 
 type CameraState = 'idle' | 'requesting' | 'active' | 'denied' | 'unavailable';
 
@@ -66,6 +66,14 @@ export function QrScannerPage() {
     setIngestResult(null);
     setSubmitError(null);
 
+    if (typeof window !== 'undefined' && window.isSecureContext === false) {
+      setCameraState('unavailable');
+      setCameraMessage(
+        'Camera scanning requires a secure browser context (HTTPS or localhost). Open the installed PWA from its trusted HTTPS origin, or paste the QR payload below.'
+      );
+      return;
+    }
+
     if (
       typeof navigator === 'undefined' ||
       !navigator.mediaDevices ||
@@ -94,7 +102,14 @@ export function QrScannerPage() {
       const DetectorCtor = (
         window as unknown as { BarcodeDetector?: new (opts: { formats: string[] }) => BarcodeDetectorLike }
       ).BarcodeDetector;
-      const detector = DetectorCtor ? new DetectorCtor({ formats: ['qr_code'] }) : null;
+      let detector: BarcodeDetectorLike | null = null;
+      if (DetectorCtor) {
+        try {
+          detector = new DetectorCtor({ formats: ['qr_code'] });
+        } catch {
+          // Use the locally bundled decoder when native QR detection is unavailable.
+        }
+      }
 
       const scanLoop = async () => {
         const video = videoRef.current;
@@ -119,14 +134,24 @@ export function QrScannerPage() {
             canvas.width = video.videoWidth;
             canvas.height = video.videoHeight;
             const ctx = canvas.getContext('2d');
-            if (ctx) {
-              ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-              const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-              const qr = jsQR(imageData.data, imageData.width, imageData.height);
-              if (qr?.data) {
-                handleDecodedText(qr.data);
-                return;
-              }
+            if (!ctx) {
+              stopCamera();
+              setCameraState('unavailable');
+              setCameraMessage(
+                'This browser cannot access a 2D canvas for local QR decoding. Use the manual payload importer below.'
+              );
+              return;
+            }
+            ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+            const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+            const decoded = decodeQrImageData(
+              imageData.data,
+              imageData.width,
+              imageData.height
+            );
+            if (decoded) {
+              handleDecodedText(decoded);
+              return;
             }
           }
         }
@@ -140,17 +165,37 @@ export function QrScannerPage() {
       });
     } catch (err) {
       stopCamera();
-      const name = err instanceof DOMException ? err.name : '';
+      const name =
+        typeof err === 'object' &&
+        err !== null &&
+        'name' in err &&
+        typeof err.name === 'string'
+          ? err.name
+          : '';
       if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
         setCameraState('denied');
         setCameraMessage(
           'Camera permission was denied. Allow camera access in browser settings or paste the QR payload below.'
         );
-      } else {
+      } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
         setCameraState('unavailable');
         setCameraMessage(
-          'No camera device detected or camera is in use. Use the fallback payload importer below.'
+          'No camera device was found. Connect a camera or paste the QR payload below.'
         );
+      } else if (name === 'NotReadableError' || name === 'TrackStartError') {
+        setCameraState('unavailable');
+        setCameraMessage(
+          'The camera is unavailable or already in use by another application. Close other camera apps or paste the QR payload below.'
+        );
+      } else if (name === 'SecurityError') {
+        setCameraState('unavailable');
+        setCameraMessage(
+          'The browser blocked camera access for this origin. Open the installed PWA from its trusted HTTPS origin, or paste the QR payload below.'
+        );
+      } else {
+        setCameraState('unavailable');
+        const detail = err instanceof Error ? ` (${err.message})` : '';
+        setCameraMessage(`Unable to start the camera${detail}. Use the fallback payload importer below.`);
       }
     }
   };
@@ -283,12 +328,12 @@ export function QrScannerPage() {
         <div className="oc-form" style={{ marginBottom: 14 }}>
           <div className="oc-field">
             <label className="oc-label" htmlFor="qr-raw-json">
-              Paste QR JSON or OC1 SMS Payload
+              Paste QR JSON, OC1 SMS, or OCBLE1 Bluetooth Payload
             </label>
             <textarea
               id="qr-raw-json"
               className="oc-textarea"
-              placeholder='{"transaction_id": "...", "amount": "150.00", ...} or OC1:...'
+              placeholder='{"transaction_id": "...", "amount": "150.00", ...} or OC1:... or OCBLE1:...'
               value={rawInput}
               onChange={(e) => setRawInput(e.target.value)}
             />

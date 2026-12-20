@@ -17,6 +17,7 @@ from offline_wallet.integrations.communication_interface import (
 from offline_wallet.models.transaction import TransportChannel
 
 SMS_PREFIX = "OC1:"
+BLUETOOTH_PREFIX = "OCBLE1:"
 
 
 class WebCommunicationAdapter(CommunicationInterface):
@@ -98,6 +99,30 @@ class WebCommunicationAdapter(CommunicationInterface):
         data["channel"] = TransportChannel.SMS.value
         return IncomingTransportPayload.model_validate(data)
 
+    @staticmethod
+    def encode_bluetooth_payload(envelope: OutgoingTransportEnvelope) -> str:
+        """Encode a signed outgoing envelope into canonical JSON for Web Bluetooth transfer."""
+        payload_dict = envelope.model_dump(mode="json")
+        payload_dict["channel"] = TransportChannel.BLUETOOTH.value
+        return json.dumps(payload_dict, separators=(",", ":"), sort_keys=True)
+
+    @staticmethod
+    def parse_bluetooth_payload(raw_ble: str) -> IncomingTransportPayload:
+        """Parse and structurally validate a Bluetooth-transferred JSON or OCBLE1 packet."""
+        cleaned = raw_ble.strip()
+        if not cleaned:
+            raise ValidationError("Bluetooth payload is empty")
+        if cleaned.startswith(BLUETOOTH_PREFIX):
+            cleaned = cleaned[len(BLUETOOTH_PREFIX) :].strip()
+        try:
+            data = json.loads(cleaned)
+        except json.JSONDecodeError as exc:
+            raise ValidationError(f"Corrupted or invalid Bluetooth payload: {exc}") from exc
+        if not isinstance(data, dict):
+            raise ValidationError("Bluetooth payload must decode to a JSON object")
+        data["channel"] = TransportChannel.BLUETOOTH.value
+        return IncomingTransportPayload.model_validate(data)
+
     def send_transaction(self, envelope: OutgoingTransportEnvelope) -> DeliveryReceipt:
         now = datetime.now(timezone.utc)
         if envelope.channel == TransportChannel.QR:
@@ -119,6 +144,8 @@ class WebCommunicationAdapter(CommunicationInterface):
             )
 
         if envelope.channel == TransportChannel.BLUETOOTH:
+            encoded = self.encode_bluetooth_payload(envelope)
+            self.last_encoded_payloads[envelope.transaction_id] = encoded
             if self._bluetooth_sender is not None:
                 ok = self._bluetooth_sender(envelope)
                 return DeliveryReceipt(
@@ -133,8 +160,7 @@ class WebCommunicationAdapter(CommunicationInterface):
                 channel=TransportChannel.BLUETOOTH,
                 delivered=False,
                 failure_reason=(
-                    "Web browsers do not support Bluetooth GATT server mode for P2P transfer; "
-                    "export via QR or SMS instead."
+                    "Transfer requires browser Web Bluetooth GATT client session or QR/SMS fallback."
                 ),
             )
 

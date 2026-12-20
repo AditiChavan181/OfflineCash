@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -8,7 +8,9 @@ import {
   MessageSquare,
   Nfc,
   QrCode,
+  RefreshCw,
   Send,
+  XCircle,
 } from 'lucide-react';
 import { QrCodeDisplay } from '../components/common/QrCodeDisplay';
 import { StatusBadge } from '../components/common/StatusBadge';
@@ -18,6 +20,15 @@ import {
   type OutgoingTransactionResult,
   type OutgoingTransportEnvelope,
 } from '../types';
+import {
+  detectBluetoothSupport,
+  discoverBluetoothDevice,
+  sendEnvelopeOverBluetooth,
+  type BluetoothCapabilityReport,
+  type BluetoothConnectionStatus,
+  type BluetoothDeviceLike,
+  type BluetoothTransferProgress,
+} from '../utils/bluetoothTransport';
 import { formatTransportLabel } from '../utils/format';
 import { compareDecimals, formatCurrency, fromMinorUnits, toMinorUnits } from '../utils/money';
 
@@ -27,12 +38,11 @@ const CHANNELS: Array<{
   id: TransportChannel;
   label: string;
   icon: typeof QrCode;
-  supportedInBrowser: boolean;
 }> = [
-  { id: TransportChannel.QR, label: 'QR Code', icon: QrCode, supportedInBrowser: true },
-  { id: TransportChannel.SMS, label: 'Offline SMS', icon: MessageSquare, supportedInBrowser: true },
-  { id: TransportChannel.BLUETOOTH, label: 'Bluetooth', icon: Bluetooth, supportedInBrowser: false },
-  { id: TransportChannel.NFC, label: 'NFC Tap', icon: Nfc, supportedInBrowser: false },
+  { id: TransportChannel.QR, label: 'QR Code', icon: QrCode },
+  { id: TransportChannel.SMS, label: 'Offline SMS', icon: MessageSquare },
+  { id: TransportChannel.BLUETOOTH, label: 'Bluetooth', icon: Bluetooth },
+  { id: TransportChannel.NFC, label: 'NFC Tap', icon: Nfc },
 ];
 
 export function SendMoneyPage() {
@@ -62,6 +72,31 @@ export function SendMoneyPage() {
   const [smsText, setSmsText] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
+  const [bleCapability, setBleCapability] = useState<BluetoothCapabilityReport | null>(null);
+  const [selectedBleDevice, setSelectedBleDevice] = useState<BluetoothDeviceLike | null>(null);
+  const [bleStatus, setBleStatus] = useState<BluetoothConnectionStatus>('idle');
+  const [bleProgress, setBleProgress] = useState<BluetoothTransferProgress | null>(null);
+  const [bleMessage, setBleMessage] = useState<string | null>(null);
+  const [qrFallbackEnvelope, setQrFallbackEnvelope] = useState<OutgoingTransportEnvelope | null>(null);
+  const bleAbortRef = useRef<AbortController | null>(null);
+  const activeIdempotencyKeyRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void detectBluetoothSupport().then((report) => {
+      if (active) {
+        setBleCapability(report);
+        if (!report.canActAsCentral) {
+          setBleStatus('unsupported');
+        }
+      }
+    });
+    return () => {
+      active = false;
+      bleAbortRef.current?.abort();
+    };
+  }, []);
+
   useEffect(() => {
     if (sendPrefill) {
       if (sendPrefill.receiverWalletId) setReceiverWalletId(sendPrefill.receiverWalletId);
@@ -70,6 +105,108 @@ export function SendMoneyPage() {
       clearSendPrefill();
     }
   }, [sendPrefill, clearSendPrefill]);
+
+  const resetActiveIdempotency = () => {
+    activeIdempotencyKeyRef.current = null;
+  };
+
+  const handleScanBluetooth = useCallback(async () => {
+    setBleMessage(null);
+    setValidationError(null);
+    const cap = await detectBluetoothSupport();
+    setBleCapability(cap);
+    if (!cap.canActAsCentral) {
+      setBleStatus('unsupported');
+      setBleMessage(cap.reason);
+      return;
+    }
+
+    bleAbortRef.current?.abort();
+    const controller = new AbortController();
+    bleAbortRef.current = controller;
+    setBleStatus('scanning');
+
+    try {
+      const device = await discoverBluetoothDevice({ signal: controller.signal });
+      setSelectedBleDevice(device);
+      setBleStatus('connected');
+      setBleMessage(`Selected nearby device: ${device.name?.trim() || device.id}`);
+    } catch (err) {
+      if (err instanceof DOMException && (err.name === 'AbortError' || err.name === 'NotFoundError')) {
+        setBleStatus('cancelled');
+        setBleMessage('Bluetooth scan cancelled or no device chosen.');
+      } else if (err instanceof Error && err.name === 'BluetoothTimeoutError') {
+        setBleStatus('timeout');
+        setBleMessage(err.message);
+      } else {
+        setBleStatus('failed');
+        setBleMessage(err instanceof Error ? err.message : 'Unable to discover Bluetooth devices.');
+      }
+    }
+  }, []);
+
+  const executeBluetoothTransfer = useCallback(
+    async (
+      targetResult: OutgoingTransactionResult,
+      targetEnvelope: OutgoingTransportEnvelope,
+      targetDevice?: BluetoothDeviceLike | null
+    ) => {
+      const dev = targetDevice ?? selectedBleDevice;
+      if (!dev) {
+        setBleStatus('idle');
+        setBleMessage(
+          'Voucher signed locally (not settled). Scan and connect to a nearby Bluetooth receiver to send, or fall back to QR Code.'
+        );
+        return;
+      }
+
+      bleAbortRef.current?.abort();
+      const controller = new AbortController();
+      bleAbortRef.current = controller;
+      setBleMessage(null);
+      setBleProgress({
+        status: 'connecting',
+        sentChunks: 0,
+        totalChunks: 1,
+        percent: 0,
+        deviceName: dev.name?.trim() || dev.id,
+      });
+      setBleStatus('connecting');
+
+      const transferResult = await sendEnvelopeOverBluetooth({
+        device: dev,
+        envelope: targetEnvelope,
+        signal: controller.signal,
+        onProgress: (progress) => {
+          setBleStatus(progress.status);
+          setBleProgress(progress);
+        },
+      });
+
+      setBleStatus(transferResult.status);
+      if (transferResult.ok) {
+        setBleMessage(
+          `Transferred ${transferResult.framesSent}/${transferResult.totalFrames} frames to ${transferResult.deviceName}. Receipt remains provisional until online sync.`
+        );
+        try {
+          const updatedTx = await service.recordDeliveryReceipt({
+            transaction_id: targetResult.transaction.transaction_id,
+            channel: TransportChannel.BLUETOOTH,
+            delivered: true,
+            delivered_at: new Date().toISOString(),
+            failure_reason: null,
+          });
+          setTxResult({ ...targetResult, transaction: updatedTx });
+          await refreshAll();
+        } catch {
+          // Signed voucher already saved locally even if receipt update fails
+        }
+      } else {
+        setBleMessage(transferResult.error ?? 'Bluetooth transmission did not complete.');
+      }
+    },
+    [refreshAll, selectedBleDevice, service]
+  );
 
   if (!wallet) return null;
 
@@ -114,7 +251,13 @@ export function SendMoneyPage() {
 
   const handleConfirmSend = async () => {
     setSubmitError(null);
+    setQrFallbackEnvelope(null);
     try {
+      const stableIdemp =
+        activeIdempotencyKeyRef.current ??
+        `idemp-send-${typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36)}`;
+      activeIdempotencyKeyRef.current = stableIdemp;
+
       const result = await sendPayment({
         sender_wallet_id: wallet.wallet_id,
         receiver_wallet_id: receiverWalletId.trim(),
@@ -122,6 +265,7 @@ export function SendMoneyPage() {
         currency: wallet.currency,
         description: description.trim() || null,
         transport_channel: channel,
+        idempotency_key: stableIdemp,
       });
       const env = await prepareEnvelope(result.transaction.transaction_id, channel);
       if (channel === TransportChannel.SMS) {
@@ -133,6 +277,11 @@ export function SendMoneyPage() {
       setTxResult(result);
       setEnvelope(env);
       setStep('result');
+      activeIdempotencyKeyRef.current = null;
+
+      if (channel === TransportChannel.BLUETOOTH) {
+        await executeBluetoothTransfer(result, env, selectedBleDevice);
+      }
     } catch (err) {
       setSubmitError(err instanceof Error ? err.message : 'Failed to create offline transaction.');
     }
@@ -157,6 +306,7 @@ export function SendMoneyPage() {
   };
 
   const handleReset = () => {
+    bleAbortRef.current?.abort();
     setStep('form');
     setReceiverWalletId('');
     setAmountInput('');
@@ -164,9 +314,26 @@ export function SendMoneyPage() {
     setTxResult(null);
     setEnvelope(null);
     setSmsText(null);
+    setQrFallbackEnvelope(null);
+    setSelectedBleDevice(null);
+    setBleProgress(null);
+    setBleMessage(null);
+    setBleStatus(bleCapability?.canActAsCentral ? 'idle' : 'unsupported');
     setValidationError(null);
     setSubmitError(null);
     setCopied(false);
+    resetActiveIdempotency();
+  };
+
+  const handleActivateQrFallback = async () => {
+    if (!txResult) return;
+    setSubmitError(null);
+    try {
+      const qrEnv = await prepareEnvelope(txResult.transaction.transaction_id, TransportChannel.QR);
+      setQrFallbackEnvelope(qrEnv);
+    } catch (err) {
+      setSubmitError(err instanceof Error ? err.message : 'Could not prepare QR fallback.');
+    }
   };
 
   return (
@@ -252,20 +419,33 @@ export function SendMoneyPage() {
             <div className="oc-field">
               <span className="oc-label">Offline Transport Channel</span>
               <div className="oc-channel-grid">
-                {CHANNELS.map(({ id, label, icon: Icon, supportedInBrowser }) => (
-                  <button
-                    key={id}
-                    type="button"
-                    className={`oc-channel-card ${channel === id ? 'selected' : ''}`}
-                    onClick={() => setChannel(id)}
-                  >
-                    <Icon size={20} color="var(--oc-purple-700)" />
-                    <span>{label}</span>
-                    <span style={{ fontSize: '0.68rem', color: 'var(--oc-text-muted)' }}>
-                      {supportedInBrowser ? 'Ready in Web' : 'Native BLE/NFC required'}
-                    </span>
-                  </button>
-                ))}
+                {CHANNELS.map(({ id, label, icon: Icon }) => {
+                  const statusText =
+                    id === TransportChannel.QR || id === TransportChannel.SMS
+                      ? 'Ready in Web'
+                      : id === TransportChannel.BLUETOOTH
+                        ? bleCapability?.canActAsCentral
+                          ? 'Web Bluetooth Ready'
+                          : 'Unavailable (QR Fallback)'
+                        : 'Native NFC required';
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      className={`oc-channel-card ${channel === id ? 'selected' : ''}`}
+                      onClick={() => {
+                        setChannel(id);
+                        resetActiveIdempotency();
+                      }}
+                    >
+                      <Icon size={20} color="var(--oc-purple-700)" />
+                      <span>{label}</span>
+                      <span style={{ fontSize: '0.68rem', color: 'var(--oc-text-muted)' }}>
+                        {statusText}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
@@ -280,13 +460,117 @@ export function SendMoneyPage() {
               </div>
             )}
 
-            {(channel === TransportChannel.BLUETOOTH || channel === TransportChannel.NFC) && (
+            {channel === TransportChannel.BLUETOOTH && (
+              <div
+                style={{
+                  border: '1px solid var(--oc-border)',
+                  borderRadius: 12,
+                  padding: 12,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 10,
+                  background: 'var(--oc-purple-50)',
+                }}
+              >
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: 8,
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700 }}>
+                    <Bluetooth size={16} color="var(--oc-purple-700)" />
+                    <span>Bluetooth Nearby Transfer</span>
+                  </div>
+                  <span
+                    className={`oc-pill ${
+                      bleCapability?.canActAsCentral ? 'oc-pill-online' : 'oc-pill-offline'
+                    }`}
+                  >
+                    {bleCapability?.canActAsCentral
+                      ? `Status: ${bleStatus}`
+                      : 'Bluetooth Unsupported'}
+                  </span>
+                </div>
+
+                {!bleCapability?.canActAsCentral ? (
+                  <div style={{ fontSize: '0.82rem', display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    <div>
+                      <strong>Unsupported in this browser:</strong>{' '}
+                      {bleCapability?.reason ??
+                        'Web Bluetooth is unavailable here. Use QR Code as an offline nearby fallback.'}
+                    </div>
+                    <div>
+                      <button
+                        type="button"
+                        className="oc-btn oc-btn-secondary oc-btn-sm"
+                        onClick={() => setChannel(TransportChannel.QR)}
+                      >
+                        <QrCode size={14} />
+                        <span>Switch to QR Fallback</span>
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    <div style={{ fontSize: '0.8rem', color: 'var(--oc-text-muted)' }}>
+                      Discover a nearby OfflineCash Bluetooth receiver before confirming, or sign first
+                      and pair/fallback on the next screen. Transfer does not settle funds until synced online.
+                    </div>
+                    <div className="oc-row-wrap">
+                      <button
+                        type="button"
+                        className="oc-btn oc-btn-secondary oc-btn-sm"
+                        disabled={bleStatus === 'scanning'}
+                        onClick={() => void handleScanBluetooth()}
+                      >
+                        <Bluetooth size={14} />
+                        <span>
+                          {bleStatus === 'scanning'
+                            ? 'Scanning Nearby Devices...'
+                            : selectedBleDevice
+                              ? 'Change Bluetooth Device'
+                              : 'Scan Nearby Devices'}
+                        </span>
+                      </button>
+                      {bleStatus === 'scanning' && (
+                        <button
+                          type="button"
+                          className="oc-btn oc-btn-outline oc-btn-sm"
+                          onClick={() => {
+                            bleAbortRef.current?.abort();
+                            setBleStatus('cancelled');
+                            setBleMessage('Bluetooth scan cancelled.');
+                          }}
+                        >
+                          Cancel Scan
+                        </button>
+                      )}
+                      {selectedBleDevice && (
+                        <span className="oc-badge oc-badge-success">
+                          Selected: {selectedBleDevice.name?.trim() || selectedBleDevice.id}
+                        </span>
+                      )}
+                    </div>
+                    {bleMessage && (
+                      <div style={{ fontSize: '0.8rem', color: 'var(--oc-text-muted)' }}>
+                        {bleMessage}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {channel === TransportChannel.NFC && (
               <div className="oc-banner oc-banner-warning">
                 <AlertTriangle size={17} style={{ flexShrink: 0, marginTop: 2 }} />
                 <span>
-                  <strong>{formatTransportLabel(channel)} limitation in web browsers:</strong>{' '}
-                  Standard browsers cannot act as Bluetooth GATT servers or host NFC card emulation.
-                  You can still sign and export the envelope JSON for relay, or use QR / SMS.
+                  <strong>NFC Tap limitation in web browsers:</strong> Standard browsers cannot host
+                  NFC card emulation. You can sign and export the envelope JSON, or switch to QR / Bluetooth.
                 </span>
               </div>
             )}
@@ -335,6 +619,9 @@ export function SendMoneyPage() {
             <div style={{ fontWeight: 600, marginTop: 4 }}>to {receiverWalletId.trim()}</div>
             <div style={{ fontSize: '0.8rem', color: 'var(--oc-text-muted)', marginTop: 4 }}>
               Channel: {formatTransportLabel(channel)}
+              {channel === TransportChannel.BLUETOOTH && selectedBleDevice
+                ? ` · Peer: ${selectedBleDevice.name?.trim() || selectedBleDevice.id}`
+                : ''}
               {description.trim() ? ` · "${description.trim()}"` : ''}
             </div>
           </div>
@@ -474,14 +761,159 @@ export function SendMoneyPage() {
             </div>
           )}
 
-          {(channel === TransportChannel.BLUETOOTH || channel === TransportChannel.NFC) && (
+          {channel === TransportChannel.BLUETOOTH && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12, marginBottom: 16 }}>
+              <div
+                style={{
+                  border: '1px solid var(--oc-border)',
+                  borderRadius: 12,
+                  padding: 14,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 10,
+                }}
+              >
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: 8,
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700 }}>
+                    <Bluetooth size={17} color="var(--oc-purple-700)" />
+                    <span>Bluetooth Transfer Status</span>
+                  </div>
+                  <span
+                    className={`oc-pill ${
+                      bleStatus === 'completed' ? 'oc-pill-online' : 'oc-pill-offline'
+                    }`}
+                  >
+                    {bleStatus.toUpperCase()}
+                  </span>
+                </div>
+
+                {bleProgress && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                    <div style={{ fontSize: '0.8rem', color: 'var(--oc-text-muted)' }}>
+                      Peer: <strong>{bleProgress.deviceName}</strong> · {bleProgress.sentChunks}/
+                      {bleProgress.totalChunks} chunks ({bleProgress.percent}%)
+                    </div>
+                    <progress
+                      value={bleProgress.percent}
+                      max={100}
+                      style={{ width: '100%', height: 8 }}
+                    />
+                  </div>
+                )}
+
+                {bleMessage && (
+                  <div
+                    className={`oc-banner ${
+                      bleStatus === 'completed'
+                        ? 'oc-banner-success'
+                        : bleStatus === 'unsupported' ||
+                            bleStatus === 'interrupted' ||
+                            bleStatus === 'timeout' ||
+                            bleStatus === 'failed'
+                          ? 'oc-banner-warning'
+                          : 'oc-banner-info'
+                    }`}
+                  >
+                    {bleMessage}
+                  </div>
+                )}
+
+                <div className="oc-banner oc-banner-warning">
+                  Bluetooth transmission does <strong>not</strong> settle funds. Settlement only
+                  occurs after authoritative backend synchronization.
+                </div>
+
+                <div className="oc-row-wrap">
+                  {(bleStatus === 'connecting' || bleStatus === 'transferring') && (
+                    <button
+                      type="button"
+                      className="oc-btn oc-btn-danger oc-btn-sm"
+                      onClick={() => bleAbortRef.current?.abort()}
+                    >
+                      <XCircle size={15} />
+                      <span>Cancel Transfer</span>
+                    </button>
+                  )}
+
+                  {bleCapability?.canActAsCentral &&
+                    bleStatus !== 'completed' &&
+                    bleStatus !== 'transferring' &&
+                    bleStatus !== 'connecting' && (
+                      <button
+                        type="button"
+                        className="oc-btn oc-btn-primary oc-btn-sm"
+                        onClick={async () => {
+                          if (!selectedBleDevice) {
+                            await handleScanBluetooth();
+                          } else {
+                            await executeBluetoothTransfer(txResult, envelope, selectedBleDevice);
+                          }
+                        }}
+                      >
+                        <RefreshCw size={15} />
+                        <span>
+                          {selectedBleDevice
+                            ? 'Retry Bluetooth Transfer'
+                            : 'Scan & Send over Bluetooth'}
+                        </span>
+                      </button>
+                    )}
+
+                  <button
+                    type="button"
+                    className="oc-btn oc-btn-secondary oc-btn-sm"
+                    onClick={() => void handleActivateQrFallback()}
+                  >
+                    <QrCode size={15} />
+                    <span>Fallback to QR Code</span>
+                  </button>
+                </div>
+              </div>
+
+              {qrFallbackEnvelope && (
+                <div
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    gap: 10,
+                  }}
+                >
+                  <QrCodeDisplay
+                    value={JSON.stringify(qrFallbackEnvelope)}
+                    size={210}
+                    caption="QR Fallback for the same signed voucher (no duplicate debit)"
+                  />
+                  {txResult.transaction.status === 'SIGNED' && (
+                    <button
+                      type="button"
+                      className="oc-btn oc-btn-secondary oc-btn-sm"
+                      onClick={() => void handleConfirmDelivered(TransportChannel.QR)}
+                    >
+                      Mark QR Handed Off (DELIVERED)
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {channel === TransportChannel.NFC && (
             <div className="oc-banner oc-banner-warning" style={{ marginBottom: 16 }}>
               <AlertTriangle size={18} style={{ flexShrink: 0, marginTop: 2 }} />
               <div>
-                <strong>{formatTransportLabel(channel)} delivery not available in browser:</strong>{' '}
-                Standard Web APIs cannot open a BLE GATT server or NFC card emulation endpoint.
-                Transaction remains in <strong>{txResult.transaction.status}</strong> status. Copy
-                the signed envelope JSON below for relay.
+                <strong>NFC Tap delivery not available in browser:</strong> Standard Web APIs cannot
+                host NFC card emulation. Transaction remains in{' '}
+                <strong>{txResult.transaction.status}</strong> status. Copy the signed envelope JSON
+                below or use QR fallback.
               </div>
             </div>
           )}

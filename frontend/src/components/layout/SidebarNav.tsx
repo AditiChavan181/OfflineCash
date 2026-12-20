@@ -23,7 +23,15 @@ const NAV_ITEMS: Array<{ id: AppScreen; label: string; icon: typeof Home }> = [
 ];
 
 export function SidebarNav() {
-  const { activeScreen, navigate, service, isEffectivelyOnline, syncStatus } = useWallet();
+  const {
+    activeScreen,
+    navigate,
+    service,
+    isEffectivelyOnline,
+    walletAgentAvailable,
+    backendAvailable,
+    syncStatus,
+  } = useWallet();
   const pendingCount =
     (syncStatus?.pending_sync_count ?? 0) + (syncStatus?.incoming_provisional_count ?? 0);
 
@@ -72,7 +80,13 @@ export function SidebarNav() {
 
       <div className="oc-sidebar-footer">
         <div>
-          Status: <strong>{isEffectivelyOnline ? 'Online' : 'Offline Mode'}</strong>
+          Internet: <strong>{isEffectivelyOnline ? 'Online' : 'Offline Mode'}</strong>
+        </div>
+        <div>
+          Wallet Agent: <strong>{walletAgentAvailable ? 'Ready' : 'Offline'}</strong>
+        </div>
+        <div>
+          Central Backend: <strong>{backendAvailable ? 'Reachable' : 'Unreachable'}</strong>
         </div>
         <div>
           Adapter: <strong>{service.mode === 'mock' ? 'Simulated Mock' : 'FastAPI HTTP'}</strong>

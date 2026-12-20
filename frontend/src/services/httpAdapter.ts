@@ -37,6 +37,7 @@ import {
   type OfflineCashService,
   type TransactionHistoryFilter,
 } from './offlineCashService';
+import { fetchWithTimeout, probeServiceHealth } from '../utils/connectivity';
 
 const TOKEN_STORAGE_KEY = 'offlinecash.session.tokens.v1';
 
@@ -97,6 +98,14 @@ export class HttpOfflineCashAdapter implements OfflineCashService {
     return Boolean(this.tokens?.access_token);
   }
 
+  public async checkBackendHealth(timeoutMs?: number, signal?: AbortSignal): Promise<boolean> {
+    return probeServiceHealth(`${this.apiBaseUrl}/health`, { timeoutMs, signal });
+  }
+
+  public async checkWalletAgentHealth(timeoutMs?: number, signal?: AbortSignal): Promise<boolean> {
+    return probeServiceHealth(`${this.walletBaseUrl}/wallet/v1/health`, { timeoutMs, signal });
+  }
+
   private setTokens(tokens: StoredTokens | null): void {
     this.tokens = tokens;
     writeStoredTokens(tokens);
@@ -138,19 +147,29 @@ export class HttpOfflineCashAdapter implements OfflineCashService {
           }
         }
       }
-      return fetch(`${this.apiBaseUrl}${path}`, {
+      return fetchWithTimeout(`${this.apiBaseUrl}${path}`, {
         ...init,
         headers,
         cache: 'no-store',
+        timeoutMs: 10_000,
       });
     };
 
-    let response = await doFetch(this.tokens?.access_token);
-    if (response.status === 401 && !init?.skipAuthRefresh && this.tokens?.refresh_token) {
-      const refreshed = await this.tryRefreshSession();
-      if (refreshed) {
-        response = await doFetch(this.tokens?.access_token);
+    let response: Response;
+    try {
+      response = await doFetch(this.tokens?.access_token);
+      if (response.status === 401 && !init?.skipAuthRefresh && this.tokens?.refresh_token) {
+        const refreshed = await this.tryRefreshSession();
+        if (refreshed) {
+          response = await doFetch(this.tokens?.access_token);
+        }
       }
+    } catch {
+      throw new SecurityApiError(
+        503,
+        'BACKEND_UNREACHABLE',
+        `Central Backend (${this.apiBaseUrl}) is not reachable or timed out.`
+      );
     }
 
     if (!response.ok) {
@@ -175,10 +194,11 @@ export class HttpOfflineCashAdapter implements OfflineCashService {
 
     let response: Response;
     try {
-      response = await fetch(`${this.walletBaseUrl}${path}`, {
+      response = await fetchWithTimeout(`${this.walletBaseUrl}${path}`, {
         ...init,
         headers,
         cache: 'no-store',
+        timeoutMs: 10_000,
       });
     } catch {
       throw new SecurityApiError(
@@ -200,11 +220,12 @@ export class HttpOfflineCashAdapter implements OfflineCashService {
   private async tryRefreshSession(): Promise<boolean> {
     if (!this.tokens?.refresh_token) return false;
     try {
-      const resp = await fetch(`${this.apiBaseUrl}/api/v1/auth/refresh`, {
+      const resp = await fetchWithTimeout(`${this.apiBaseUrl}/api/v1/auth/refresh`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify({ refresh_token: this.tokens.refresh_token }),
         cache: 'no-store',
+        timeoutMs: 8_000,
       });
       if (!resp.ok) {
         this.setTokens(null);
@@ -380,7 +401,8 @@ export class HttpOfflineCashAdapter implements OfflineCashService {
     walletId: string,
     maxTotalMinor: number,
     maxTxMinor: number,
-    ttlSeconds = 86400
+    ttlSeconds = 86400,
+    idempotencyKey?: string
   ): Promise<OfflineAllowance> {
     return this.requestWalletAgent<OfflineAllowance>(
       `/wallet/v1/wallets/${encodeURIComponent(walletId)}/allowances/reserve`,
@@ -390,6 +412,7 @@ export class HttpOfflineCashAdapter implements OfflineCashService {
           max_total_minor: maxTotalMinor,
           max_tx_minor: maxTxMinor,
           ttl_seconds: ttlSeconds,
+          ...(idempotencyKey ? { idempotency_key: idempotencyKey } : {}),
         }),
       }
     );
@@ -415,6 +438,28 @@ export class HttpOfflineCashAdapter implements OfflineCashService {
       method: 'POST',
       body: JSON.stringify({ sms_text: smsText }),
     });
+  }
+
+  public getOutgoingBluetoothPayload(transactionId: string): Promise<{
+    transaction_id: string;
+    bluetooth_payload: string;
+    envelope: OutgoingTransportEnvelope;
+  }> {
+    return this.requestWalletAgent<{
+      transaction_id: string;
+      bluetooth_payload: string;
+      envelope: OutgoingTransportEnvelope;
+    }>(`/wallet/v1/transactions/${encodeURIComponent(transactionId)}/bluetooth`);
+  }
+
+  public parseBluetoothPayload(bluetoothPayload: string): Promise<IncomingTransportPayload> {
+    return this.requestWalletAgent<IncomingTransportPayload>(
+      '/wallet/v1/communication/bluetooth/parse',
+      {
+        method: 'POST',
+        body: JSON.stringify({ bluetooth_payload: bluetoothPayload }),
+      }
+    );
   }
 
   // --- OfflineCashService Contract (/wallet/v1/* + /api/v1/devices/*) ---

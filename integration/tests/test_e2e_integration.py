@@ -480,6 +480,35 @@ def test_e2e_expired_allowance_conflict_and_interrupted_sync_recovery(env) -> No
         bob["sec"].close()
 
 
+def test_two_thousand_allowance_enforces_five_hundred_transaction_cap(env) -> None:
+    alice = _setup_user_wallet(env, name="allowance_cap_500", deposit_minor=300_000)
+    try:
+        payload = alice["be"].reserve_allowance(
+            wallet_id=alice["wallet_id"],
+            max_total_minor=200_000,
+            max_tx_minor=50_000,
+            ttl_seconds=3600,
+            idempotency_key="allowance-cap-500",
+        )
+        allowance = alice["engine"].grant_offline_allowance(payload)
+        assert allowance.authorised_amount == Decimal("2000.00")
+
+        with pytest.raises(SigningError):
+            alice["engine"].create_outgoing_transaction(
+                alice["wallet_id"], "wal-cap-recipient", Decimal("500.01")
+            )
+        assert alice["engine"].get_available_allowance(alice["wallet_id"]) == Decimal("2000.00")
+
+        at_cap = alice["engine"].create_outgoing_transaction(
+            alice["wallet_id"], "wal-cap-recipient", Decimal("500.00")
+        )
+        assert at_cap.transaction.status == TransactionStatus.SIGNED
+        assert alice["engine"].get_available_allowance(alice["wallet_id"]) == Decimal("1500.00")
+    finally:
+        alice["engine"].close()
+        alice["sec"].close()
+
+
 def test_wallet_agent_http_bridge_end_to_end(env, tmp_path: Path) -> None:
     """Tests the /wallet/v1/* FastAPI service used by frontend HttpOfflineCashAdapter."""
     client: TestClient = env["client"]
@@ -520,15 +549,19 @@ def test_wallet_agent_http_bridge_end_to_end(env, tmp_path: Path) -> None:
     headers_b = {"Authorization": f"Bearer {reg_b['access_token']}"}
     wal_b = client.post("/api/v1/wallets", json={"currency": "INR"}, headers=headers_b).json()["id"]
 
+    agent_a_wallet_db = tmp_path / "agent_a_w.db"
+    agent_a_security_db = tmp_path / "agent_a_s.db"
+    agent_b_wallet_db = tmp_path / "agent_b_w.db"
+    agent_b_security_db = tmp_path / "agent_b_s.db"
     agent_a = create_wallet_agent_app(
-        wallet_db_path=tmp_path / "agent_a_w.db",
-        security_db_path=tmp_path / "agent_a_s.db",
+        wallet_db_path=agent_a_wallet_db,
+        security_db_path=agent_a_security_db,
         master_passphrase="agent-a-strong-passphrase-123",
         backend_client=client,
     )
     agent_b = create_wallet_agent_app(
-        wallet_db_path=tmp_path / "agent_b_w.db",
-        security_db_path=tmp_path / "agent_b_s.db",
+        wallet_db_path=agent_b_wallet_db,
+        security_db_path=agent_b_security_db,
         master_passphrase="agent-b-strong-passphrase-123",
         backend_client=client,
     )
@@ -580,6 +613,18 @@ def test_wallet_agent_http_bridge_end_to_end(env, tmp_path: Path) -> None:
         assert inc_res.json()["status"] == "PROVISIONAL"
 
         assert cb.post(f"/wallet/v1/wallets/{wal_b}/transactions/{tx_id}/confirm").json()["status"] == "OFFLINE_ACCEPTED"
+        receiver_transactions = cb.get(f"/wallet/v1/wallets/{wal_b}/transactions").json()
+        assert any(
+            tx["transaction_id"] == tx_id and tx["status"] == "OFFLINE_ACCEPTED"
+            for tx in receiver_transactions
+        )
+        receiver_queue = cb.get(f"/wallet/v1/wallets/{wal_b}/sync/queue").json()
+        assert any(
+            item["transaction_id"] == tx_id
+            and item["queue_type"] == "SYNC"
+            and item["queue_status"] == "PENDING"
+            for item in receiver_queue
+        )
 
         sync_a = ca.post(f"/wallet/v1/wallets/{wal_a}/sync")
         assert sync_a.status_code == 200, sync_a.text
@@ -595,3 +640,72 @@ def test_wallet_agent_http_bridge_end_to_end(env, tmp_path: Path) -> None:
         b_local = cb.get(f"/wallet/v1/wallets/{wal_b}").json()
         assert b_local["settled_incoming_total"] == "125.00"
         assert b_local["total_incoming_provisional"] == "0.00"
+        receiver_status = cb.get(f"/wallet/v1/wallets/{wal_b}/sync/status").json()
+        assert receiver_status["last_sync_at"] is not None
+        assert receiver_status["pending_sync_count"] == 0
+        receiver_transactions = cb.get(f"/wallet/v1/wallets/{wal_b}/transactions").json()
+        assert any(tx["transaction_id"] == tx_id and tx["status"] == "SETTLED" for tx in receiver_transactions)
+
+    restarted_agent = create_wallet_agent_app(
+        wallet_db_path=agent_a_wallet_db,
+        security_db_path=agent_a_security_db,
+        master_passphrase="agent-a-strong-passphrase-123",
+        backend_client=client,
+    )
+    with TestClient(restarted_agent) as restarted_client:
+        session = restarted_client.post(
+            "/wallet/v1/session",
+            json={"access_token": reg_a["access_token"], "refresh_token": reg_a["refresh_token"]},
+        )
+        assert session.status_code == 200, session.text
+        restarted_wallet = restarted_client.get(f"/wallet/v1/wallets/{wal_a}").json()
+        restarted_allowances = restarted_client.get(
+            f"/wallet/v1/wallets/{wal_a}/allowances"
+        ).json()
+        assert restarted_wallet["authorised_offline_allowance"] == "250.00"
+        assert restarted_wallet["available_offline_balance"] == "125.00"
+        assert restarted_allowances[0]["remaining_amount"] == "125.00"
+        assert restarted_wallet["last_sync_at"] is not None
+        sender_transactions = restarted_client.get(
+            f"/wallet/v1/wallets/{wal_a}/transactions"
+        ).json()
+        assert any(tx["transaction_id"] == tx_id and tx["status"] == "SETTLED" for tx in sender_transactions)
+        sender_queue = restarted_client.get(
+            f"/wallet/v1/wallets/{wal_a}/sync/queue"
+        ).json()
+        assert any(
+            item["transaction_id"] == tx_id
+            and item["queue_type"] == "SYNC"
+            and item["queue_status"] == "COMPLETED"
+            for item in sender_queue
+        )
+
+    restarted_receiver = create_wallet_agent_app(
+        wallet_db_path=agent_b_wallet_db,
+        security_db_path=agent_b_security_db,
+        master_passphrase="agent-b-strong-passphrase-123",
+        backend_client=client,
+    )
+    with TestClient(restarted_receiver) as restarted_client:
+        session = restarted_client.post(
+            "/wallet/v1/session",
+            json={"access_token": reg_b["access_token"], "refresh_token": reg_b["refresh_token"]},
+        )
+        assert session.status_code == 200, session.text
+        receiver_transactions = restarted_client.get(
+            f"/wallet/v1/wallets/{wal_b}/transactions"
+        ).json()
+        assert any(tx["transaction_id"] == tx_id and tx["status"] == "SETTLED" for tx in receiver_transactions)
+        receiver_status = restarted_client.get(
+            f"/wallet/v1/wallets/{wal_b}/sync/status"
+        ).json()
+        assert receiver_status["last_sync_at"] is not None
+        receiver_queue = restarted_client.get(
+            f"/wallet/v1/wallets/{wal_b}/sync/queue"
+        ).json()
+        assert any(
+            item["transaction_id"] == tx_id
+            and item["queue_type"] == "SYNC"
+            and item["queue_status"] == "COMPLETED"
+            for item in receiver_queue
+        )

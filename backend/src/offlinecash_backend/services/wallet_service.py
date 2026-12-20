@@ -138,47 +138,55 @@ class WalletService:
         ).hexdigest()[:20]
         now = utc_now()
 
-        LedgerService.settle_online_transfer(
-            db,
-            sender_wallet_id=req.sender_wallet_id,
-            recipient_wallet_id=req.recipient_wallet_id,
-            amount_minor=req.amount_minor,
-            currency=req.currency,
-            tx_id=tx_id,
-            idempotency_key=f"online:{req.idempotency_key}",
-        )
+        try:
+            # Flush canonical WalletTransactionModel first so journal_entries.tx_id FK succeeds.
+            tx_row = WalletTransactionModel(
+                tx_id=tx_id,
+                idempotency_key=req.idempotency_key,
+                tx_type="ONLINE_P2P",
+                sender_wallet_id=req.sender_wallet_id,
+                recipient_wallet_id=req.recipient_wallet_id,
+                claimed_recipient_id=req.recipient_wallet_id,
+                amount_minor=req.amount_minor,
+                currency=req.currency,
+                status="SETTLED",
+                raw_payload_json={"note": req.note} if req.note else None,
+                created_at=now,
+                settled_at=now,
+                updated_at=now,
+            )
+            db.add(tx_row)
+            db.flush()
 
-        tx_row = WalletTransactionModel(
-            tx_id=tx_id,
-            idempotency_key=req.idempotency_key,
-            tx_type="ONLINE_P2P",
-            sender_wallet_id=req.sender_wallet_id,
-            recipient_wallet_id=req.recipient_wallet_id,
-            claimed_recipient_id=req.recipient_wallet_id,
-            amount_minor=req.amount_minor,
-            currency=req.currency,
-            status="SETTLED",
-            raw_payload_json={"note": req.note} if req.note else None,
-            created_at=now,
-            settled_at=now,
-            updated_at=now,
-        )
-        db.add(tx_row)
-        record_backend_audit(
-            db,
-            actor_user_id=user.id,
-            action="ONLINE_P2P_TRANSFER",
-            resource_type="wallet_transaction",
-            resource_id=tx_id,
-            outcome="SETTLED",
-            details={
-                "sender_wallet_id": req.sender_wallet_id,
-                "recipient_wallet_id": req.recipient_wallet_id,
-                "amount_minor": req.amount_minor,
-                "currency": req.currency,
-            },
-        )
-        db.commit()
+            LedgerService.settle_online_transfer(
+                db,
+                sender_wallet_id=req.sender_wallet_id,
+                recipient_wallet_id=req.recipient_wallet_id,
+                amount_minor=req.amount_minor,
+                currency=req.currency,
+                tx_id=tx_row.tx_id,
+                idempotency_key=f"online:{req.idempotency_key}",
+            )
+
+            record_backend_audit(
+                db,
+                actor_user_id=user.id,
+                action="ONLINE_P2P_TRANSFER",
+                resource_type="wallet_transaction",
+                resource_id=tx_row.tx_id,
+                outcome="SETTLED",
+                details={
+                    "sender_wallet_id": req.sender_wallet_id,
+                    "recipient_wallet_id": req.recipient_wallet_id,
+                    "amount_minor": req.amount_minor,
+                    "currency": req.currency,
+                },
+            )
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+
         db.refresh(tx_row)
         return self._to_tx_response(tx_row)
 

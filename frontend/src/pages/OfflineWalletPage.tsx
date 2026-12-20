@@ -8,15 +8,45 @@ import { AllowanceStatus, TransactionDirection } from '../types';
 import { formatDateTime } from '../utils/format';
 import { addDecimals, formatCurrency, fromMinorUnits, toMinorUnits } from '../utils/money';
 
+interface PendingAllowanceRequest {
+  key: string;
+  maxTotalMinor: number;
+  maxTxMinor: number;
+}
+
+function readPendingAllowance(walletId: string): PendingAllowanceRequest | null {
+  try {
+    const raw = sessionStorage.getItem(`offlinecash.pendingAllowance.${walletId}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PendingAllowanceRequest>;
+    if (
+      typeof parsed.key === 'string' &&
+      Number.isSafeInteger(parsed.maxTotalMinor) &&
+      Number.isSafeInteger(parsed.maxTxMinor)
+    ) {
+      return {
+        key: parsed.key,
+        maxTotalMinor: parsed.maxTotalMinor!,
+        maxTxMinor: parsed.maxTxMinor!,
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export function OfflineWalletPage() {
   const {
     wallet,
+    walletId,
     isHttpMode,
     backendBalance,
     bankAccounts,
     allowances,
     pendingTransactions,
     isEffectivelyOnline,
+    backendAvailable,
     service,
     addSimulatedAllowance,
     reserveAuthorisedAllowance,
@@ -29,8 +59,16 @@ export function OfflineWalletPage() {
 
   const [allowanceFeedback, setAllowanceFeedback] = useState<string | null>(null);
   const [allowanceError, setAllowanceError] = useState<string | null>(null);
-  const [reserveTotalInput, setReserveTotalInput] = useState('500.00');
-  const [reservePerTxInput, setReservePerTxInput] = useState('250.00');
+  const [savedPendingReserve] = useState(() => readPendingAllowance(walletId));
+  const [reserveTotalInput, setReserveTotalInput] = useState(
+    () => savedPendingReserve ? fromMinorUnits(savedPendingReserve.maxTotalMinor) : '500.00'
+  );
+  const [reservePerTxInput, setReservePerTxInput] = useState(
+    () => savedPendingReserve ? fromMinorUnits(savedPendingReserve.maxTxMinor) : '250.00'
+  );
+  const [pendingReserveKey, setPendingReserveKey] = useState<string | null>(
+    () => savedPendingReserve?.key ?? null
+  );
   const [depositInput, setDepositInput] = useState('1000.00');
 
   if (!wallet) return null;
@@ -72,7 +110,26 @@ export function OfflineWalletPage() {
         setAllowanceError('Per-transaction cap cannot exceed total allowance.');
         return;
       }
-      const created = await reserveAuthorisedAllowance(totalMinor, perTxMinor);
+      const rememberedKey = pendingReserveKey ?? readPendingAllowance(walletId)?.key ?? null;
+      const stableKey =
+        rememberedKey ??
+        `allow-${typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36)}`;
+      setPendingReserveKey(stableKey);
+      try {
+        sessionStorage.setItem(
+          `offlinecash.pendingAllowance.${walletId}`,
+          JSON.stringify({ key: stableKey, maxTotalMinor: totalMinor, maxTxMinor: perTxMinor })
+        );
+      } catch {
+        // Continue with the stable in-memory key if storage is unavailable.
+      }
+      const created = await reserveAuthorisedAllowance(totalMinor, perTxMinor, 86400, stableKey);
+      setPendingReserveKey(null);
+      try {
+        sessionStorage.removeItem(`offlinecash.pendingAllowance.${walletId}`);
+      } catch {
+        // Ignore storage errors after the backend confirms the reservation.
+      }
       setAllowanceFeedback(
         `Reserved cryptographic allowance ${created.allowance_id} (${formatCurrency(created.authorised_amount, created.currency)}).`
       );
@@ -126,6 +183,18 @@ export function OfflineWalletPage() {
         </div>
 
         <div className="oc-stat-grid">
+          <div className="oc-stat-tile">
+            <div className="oc-stat-label">Main Wallet Balance</div>
+            <div className="oc-stat-value">
+              {backendBalance
+                ? formatCurrency(
+                    fromMinorUnits(backendBalance.ledger_balance_minor),
+                    backendBalance.currency
+                  )
+                : 'Unavailable'}
+            </div>
+            <div className="oc-stat-label">Authoritative backend funds, including offline reserves</div>
+          </div>
           <div className="oc-stat-tile">
             <div className="oc-stat-label">Available Offline Balance</div>
             <div className="oc-stat-value">
@@ -198,7 +267,7 @@ export function OfflineWalletPage() {
               <button
                 type="submit"
                 className="oc-btn oc-btn-secondary"
-                disabled={!isEffectivelyOnline || busyAction !== null}
+                disabled={!isEffectivelyOnline || !backendAvailable || busyAction !== null}
               >
                 <Landmark size={16} />
                 <span>
@@ -231,7 +300,15 @@ export function OfflineWalletPage() {
                     type="text"
                     inputMode="decimal"
                     value={reserveTotalInput}
-                    onChange={(e) => setReserveTotalInput(e.target.value)}
+                    onChange={(e) => {
+                      setReserveTotalInput(e.target.value);
+                      setPendingReserveKey(null);
+                      try {
+                        sessionStorage.removeItem(`offlinecash.pendingAllowance.${walletId}`);
+                      } catch {
+                        // Ignore storage errors.
+                      }
+                    }}
                   />
                 </div>
                 <div className="oc-field">
@@ -244,14 +321,22 @@ export function OfflineWalletPage() {
                     type="text"
                     inputMode="decimal"
                     value={reservePerTxInput}
-                    onChange={(e) => setReservePerTxInput(e.target.value)}
+                    onChange={(e) => {
+                      setReservePerTxInput(e.target.value);
+                      setPendingReserveKey(null);
+                      try {
+                        sessionStorage.removeItem(`offlinecash.pendingAllowance.${walletId}`);
+                      } catch {
+                        // Ignore storage errors.
+                      }
+                    }}
                   />
                 </div>
               </div>
               <button
                 type="submit"
                 className="oc-btn oc-btn-primary"
-                disabled={!isEffectivelyOnline || busyAction !== null}
+                disabled={!isEffectivelyOnline || !backendAvailable || busyAction !== null}
               >
                 <ShieldCheck size={16} />
                 <span>
@@ -286,7 +371,7 @@ export function OfflineWalletPage() {
             <button
               type="button"
               className="oc-btn oc-btn-secondary oc-btn-sm"
-              disabled={!isEffectivelyOnline || busyAction !== null}
+              disabled={!isEffectivelyOnline || !backendAvailable || busyAction !== null}
               onClick={() => void syncAllowances().catch(() => {})}
             >
               <RefreshCw size={15} />

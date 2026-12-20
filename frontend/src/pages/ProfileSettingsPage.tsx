@@ -16,6 +16,11 @@ export function ProfileSettingsPage() {
     simulatedOffline,
     setSimulatedOffline,
     browserOnline,
+    internetOnline,
+    walletAgentAvailable,
+    backendAvailable,
+    connectivityChecking,
+    checkConnectivityNow,
     sessionDevice,
     registerDevice,
     attestDevice,
@@ -195,19 +200,31 @@ export function ProfileSettingsPage() {
                 Simulate Offline Mode
               </div>
               <div style={{ fontSize: '0.8rem', color: 'var(--oc-text-muted)' }}>
-                Browser network is currently {browserOnline ? 'online' : 'offline'}. Toggle to test
-                offline payment &amp; sync queueing behavior.
+                Verified internet: <strong>{internetOnline ? 'online' : 'offline'}</strong> (browser
+                signal: {browserOnline ? 'online' : 'offline'}), Wallet Agent:{' '}
+                <strong>{walletAgentAvailable ? 'ready' : 'unavailable'}</strong>, Backend:{' '}
+                <strong>{backendAvailable ? 'reachable' : 'unreachable'}</strong>.
               </div>
             </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={simulatedOffline}
-              className={`oc-btn oc-btn-sm ${simulatedOffline ? 'oc-btn-primary' : 'oc-btn-outline'}`}
-              onClick={() => setSimulatedOffline(!simulatedOffline)}
-            >
-              {simulatedOffline ? 'Offline Simulation ON' : 'Offline Simulation OFF'}
-            </button>
+            <div className="oc-row-wrap">
+              <button
+                type="button"
+                className="oc-btn oc-btn-outline oc-btn-sm"
+                disabled={connectivityChecking}
+                onClick={() => void checkConnectivityNow()}
+              >
+                {connectivityChecking ? 'Checking...' : 'Verify Internet'}
+              </button>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={simulatedOffline}
+                className={`oc-btn oc-btn-sm ${simulatedOffline ? 'oc-btn-primary' : 'oc-btn-outline'}`}
+                onClick={() => setSimulatedOffline(!simulatedOffline)}
+              >
+                {simulatedOffline ? 'Offline Simulation ON' : 'Offline Simulation OFF'}
+              </button>
+            </div>
           </div>
 
           <div

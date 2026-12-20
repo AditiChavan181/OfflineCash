@@ -19,6 +19,14 @@ from offlinecash_security.schemas import DeviceRecord, KeyMetadata
 from integration.security_adapter import OfflineSecurityAdapter
 
 
+class BackendHttpError(RuntimeError):
+    """Structured error carrying the upstream HTTP status code from the Backend API."""
+
+    def __init__(self, status_code: int, message: str) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
 class HttpBackendAdapter(BackendInterface):
     """HTTP client implementing offline-wallet's BackendInterface against OfflineCash Backend."""
 
@@ -222,7 +230,10 @@ class HttpBackendAdapter(BackendInterface):
             sign_for_wallet_id=wallet_id,
         )
         if resp.status_code not in (200, 201):
-            raise RuntimeError(f"Allowance reservation failed ({resp.status_code}): {resp.text}")
+            raise BackendHttpError(
+                resp.status_code,
+                f"Allowance reservation failed ({resp.status_code}): {resp.text}",
+            )
         return self._allowance_to_payload(resp.json())
 
     @staticmethod

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   HttpOfflineCashAdapter,
   MockOfflineCashAdapter,
@@ -129,6 +129,7 @@ describe('MockOfflineCashAdapter invariants & scenarios', () => {
   });
 
   it('routes HttpOfflineCashAdapter requests to /wallet/v1 and /api/v1 and surfaces structured errors', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
     const http = new HttpOfflineCashAdapter('http://127.0.0.1:8000', 'http://127.0.0.1:8001');
     await expect(http.getWalletState('WALLET_DEMO_USER')).rejects.toMatchObject({
       name: 'SecurityApiError',

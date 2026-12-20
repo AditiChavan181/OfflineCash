@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import secrets
 from typing import Any
 import uuid
 
@@ -105,7 +106,7 @@ def sign_api_headers(
 ) -> dict[str, str]:
     """Generate real Ed25519 X-Request-Signature headers matching Person 4 require_signed_api_request."""
     now = datetime.now(timezone.utc)
-    req_nonce = nonce or f"req-{uuid.uuid4().hex}"
+    req_nonce = nonce or f"req-{secrets.token_hex(16)}"
     canonical_req: dict[str, Any] = {
         "method": method.upper(),
         "path": path,

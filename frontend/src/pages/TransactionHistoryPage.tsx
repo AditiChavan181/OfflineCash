@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Clock, Search } from 'lucide-react';
 import { EmptyState } from '../components/common/EmptyState';
+import { BackendHistoryListItem } from '../components/transactions/BackendHistoryListItem';
 import { TransactionListItem } from '../components/transactions/TransactionListItem';
 import { TransactionTable } from '../components/transactions/TransactionTable';
 import { useWallet } from '../state/WalletContext';
@@ -10,7 +11,7 @@ import { formatStatusLabel } from '../utils/format';
 const ALL_STATUSES = Object.values(TransactionStatus);
 
 export function TransactionHistoryPage() {
-  const { transactions, openTransactionDetail } = useWallet();
+  const { transactions, backendHistory, openTransactionDetail } = useWallet();
   const [search, setSearch] = useState('');
   const [directionFilter, setDirectionFilter] = useState<'ALL' | TransactionDirection>('ALL');
   const [statusFilter, setStatusFilter] = useState<'ALL' | TransactionStatus>('ALL');
@@ -29,6 +30,32 @@ export function TransactionHistoryPage() {
       );
     });
   }, [transactions, search, directionFilter, statusFilter]);
+  const localTransactionIds = useMemo(
+    () => new Set(transactions.map((tx) => tx.transaction_id)),
+    [transactions]
+  );
+  const filteredBackendHistory = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return backendHistory.filter((tx) => {
+      if (localTransactionIds.has(tx.tx_id)) return false;
+      const direction =
+        tx.direction === 'DEBIT'
+          ? TransactionDirection.OUTGOING
+          : tx.direction === 'CREDIT'
+            ? TransactionDirection.INCOMING
+            : null;
+      if (directionFilter !== 'ALL' && direction !== directionFilter) return false;
+      if (statusFilter !== 'ALL' && tx.status !== statusFilter) return false;
+      if (!q) return true;
+      return (
+        tx.tx_id.toLowerCase().includes(q) ||
+        tx.tx_type.toLowerCase().includes(q) ||
+        (tx.counterparty_wallet_id ?? '').toLowerCase().includes(q) ||
+        (tx.failure_reason ?? '').toLowerCase().includes(q)
+      );
+    });
+  }, [backendHistory, directionFilter, localTransactionIds, search, statusFilter]);
+  const totalFiltered = filtered.length + filteredBackendHistory.length;
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
@@ -36,7 +63,7 @@ export function TransactionHistoryPage() {
         <div className="oc-card-header">
           <h2 className="oc-card-title">
             <Clock size={18} color="var(--oc-purple-700)" />
-            Transaction Ledger ({filtered.length})
+            Transaction Ledger ({totalFiltered})
           </h2>
         </div>
 
@@ -108,7 +135,7 @@ export function TransactionHistoryPage() {
         </div>
       </section>
 
-      {filtered.length === 0 ? (
+      {totalFiltered === 0 ? (
         <EmptyState
           icon={<Search size={22} />}
           title="No matching transactions"
@@ -116,21 +143,40 @@ export function TransactionHistoryPage() {
         />
       ) : (
         <>
-          <div className="oc-mobile-only">
-            <div className="oc-tx-list">
-              {filtered.map((tx) => (
-                <TransactionListItem
-                  key={tx.transaction_id}
-                  tx={tx}
-                  onSelect={openTransactionDetail}
-                />
-              ))}
-            </div>
-          </div>
+          {filtered.length > 0 && (
+            <>
+              <div className="oc-mobile-only">
+                <div className="oc-tx-list">
+                  {filtered.map((tx) => (
+                    <TransactionListItem
+                      key={tx.transaction_id}
+                      tx={tx}
+                      onSelect={openTransactionDetail}
+                    />
+                  ))}
+                </div>
+              </div>
 
-          <section className="oc-card oc-desktop-only">
-            <TransactionTable transactions={filtered} onSelect={openTransactionDetail} />
-          </section>
+              <section className="oc-card oc-desktop-only">
+                <TransactionTable transactions={filtered} onSelect={openTransactionDetail} />
+              </section>
+            </>
+          )}
+
+          {filteredBackendHistory.length > 0 && (
+            <section className="oc-card" aria-label="Authoritative backend history">
+              <div className="oc-card-header">
+                <h2 className="oc-card-title">
+                  Authoritative Backend History ({filteredBackendHistory.length})
+                </h2>
+              </div>
+              <div className="oc-tx-list">
+                {filteredBackendHistory.map((item) => (
+                  <BackendHistoryListItem key={item.tx_id} item={item} />
+                ))}
+              </div>
+            </section>
+          )}
         </>
       )}
     </div>

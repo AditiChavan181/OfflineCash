@@ -411,7 +411,7 @@ class OfflineSecurityAdapter(SecurityInterface):
             if binding is None:
                 raise SecurityError(f"No local device provisioned for wallet {wallet_id}")
             ts = _ensure_utc(now or datetime.now(timezone.utc))
-            req_nonce = f"req-{uuid.uuid4().hex}"
+            req_nonce = f"req-{secrets.token_hex(16)}"
             canonical_req: dict[str, Any] = {
                 "method": method.upper(),
                 "path": path,
