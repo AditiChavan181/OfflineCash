@@ -42,29 +42,34 @@ export function TransactionTable({
                 }}
               >
                 <td>
-                  <div style={{ fontWeight: 600 }}>{peer}</div>
-                  <div style={{ fontSize: '0.74rem', color: 'var(--oc-text-muted)' }}>
+                  <div style={{ fontWeight: 700, color: 'var(--oc-navy-900)' }}>{peer}</div>
+                  <div style={{ fontSize: '0.74rem', color: 'var(--oc-text-muted)', marginTop: 2 }}>
                     {tx.description ?? tx.transaction_id}
                   </div>
                 </td>
                 <td>
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                    {isIncoming ? (
-                      <ArrowDownLeft size={15} color="var(--oc-success)" />
-                    ) : (
-                      <ArrowUpRight size={15} color="var(--oc-purple-700)" />
-                    )}
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontWeight: 500 }}>
+                    <span
+                      className={`oc-tx-icon ${isIncoming ? 'in' : 'out'}`}
+                      style={{ width: 28, height: 28, borderRadius: 9 }}
+                    >
+                      {isIncoming ? <ArrowDownLeft size={14} /> : <ArrowUpRight size={14} />}
+                    </span>
                     {isIncoming ? 'Incoming' : 'Outgoing'}
                   </span>
                 </td>
-                <td>{formatTransportLabel(tx.transport_channel)}</td>
+                <td style={{ color: 'var(--oc-text-secondary)', fontWeight: 500 }}>
+                  {formatTransportLabel(tx.transport_channel)}
+                </td>
                 <td style={{ whiteSpace: 'nowrap', color: 'var(--oc-text-muted)' }}>
                   {formatDateTime(tx.created_at)}
                 </td>
                 <td
+                  className="oc-num"
                   style={{
-                    fontWeight: 700,
-                    color: isIncoming ? 'var(--oc-success)' : 'var(--oc-text)',
+                    fontFamily: 'var(--oc-font-display)',
+                    fontWeight: 800,
+                    color: isIncoming ? 'var(--oc-success)' : 'var(--oc-navy-900)',
                     whiteSpace: 'nowrap',
                   }}
                 >

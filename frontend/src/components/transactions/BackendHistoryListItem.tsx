@@ -14,8 +14,8 @@ export function BackendHistoryListItem({ item }: { item: BackendWalletHistoryIte
   return (
     <div className="oc-tx-row">
       <div className="oc-tx-left">
-        <div className={`oc-tx-icon ${isCredit ? 'in' : 'out'}`}>
-          <Icon size={19} />
+        <div className={`oc-tx-icon ${isCredit ? 'in' : isDebit ? 'out' : 'internal'}`}>
+          <Icon size={18} />
         </div>
         <div className="oc-tx-main">
           <div className="oc-tx-peer">{item.tx_id}</div>

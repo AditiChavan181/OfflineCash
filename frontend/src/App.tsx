@@ -1,8 +1,12 @@
+import { BrandLogo } from './components/common/BrandLogo';
 import { LoadingState } from './components/common/EmptyState';
 import { AppShell } from './components/layout/AppShell';
 import { TransactionDetailModal } from './components/transactions/TransactionDetailModal';
+import { AnalyticsPage } from './pages/AnalyticsPage';
 import { AuthPage } from './pages/AuthPage';
+import { HelpSupportPage } from './pages/HelpSupportPage';
 import { HomeDashboardPage } from './pages/HomeDashboardPage';
+import { NotificationsPage } from './pages/NotificationsPage';
 import { OfflineWalletPage } from './pages/OfflineWalletPage';
 import { ProfileSettingsPage } from './pages/ProfileSettingsPage';
 import { QrScannerPage } from './pages/QrScannerPage';
@@ -11,6 +15,8 @@ import { SendMoneyPage } from './pages/SendMoneyPage';
 import { SyncCentrePage } from './pages/SyncCentrePage';
 import { TransactionHistoryPage } from './pages/TransactionHistoryPage';
 import type { OfflineCashService } from './services';
+import { NotificationProvider } from './state/NotificationContext';
+import { ThemeProvider } from './state/ThemeContext';
 import { WalletProvider, useWallet, type ConnectivityConfig } from './state/WalletContext';
 
 function ScreenRouter() {
@@ -37,8 +43,11 @@ function ScreenRouter() {
       {activeScreen === 'scan' && <QrScannerPage />}
       {activeScreen === 'history' && <TransactionHistoryPage />}
       {activeScreen === 'wallet' && <OfflineWalletPage />}
+      {activeScreen === 'analytics' && <AnalyticsPage />}
       {activeScreen === 'sync' && <SyncCentrePage />}
+      {activeScreen === 'notifications' && <NotificationsPage />}
       {activeScreen === 'profile' && <ProfileSettingsPage />}
+      {activeScreen === 'support' && <HelpSupportPage />}
 
       <TransactionDetailModal />
     </>
@@ -50,8 +59,22 @@ function AuthenticatedShell() {
 
   if (isHttpMode && loading) {
     return (
-      <div style={{ padding: 32 }}>
-        <LoadingState message="Restoring OfflineCash session..." />
+      <div className="oc-auth-shell">
+        <div
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            gap: 18,
+            width: '100%',
+            maxWidth: 420,
+          }}
+        >
+          <BrandLogo variant="horizontal" size={42} subtitle="Offline-First Banking" />
+          <div style={{ width: '100%' }}>
+            <LoadingState message="Restoring OfflineCash session..." />
+          </div>
+        </div>
       </div>
     );
   }
@@ -77,13 +100,17 @@ export function App({
   connectivityConfig?: ConnectivityConfig;
 }) {
   return (
-    <WalletProvider
-      serviceOverride={serviceOverride}
-      walletId={walletId}
-      connectivityConfig={connectivityConfig}
-    >
-      <AuthenticatedShell />
-    </WalletProvider>
+    <ThemeProvider>
+      <WalletProvider
+        serviceOverride={serviceOverride}
+        walletId={walletId}
+        connectivityConfig={connectivityConfig}
+      >
+        <NotificationProvider>
+          <AuthenticatedShell />
+        </NotificationProvider>
+      </WalletProvider>
+    </ThemeProvider>
   );
 }
 

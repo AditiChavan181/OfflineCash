@@ -3,19 +3,19 @@ import { Loader2 } from 'lucide-react';
 
 export function LoadingState({ message = 'Loading wallet data...' }: { message?: string }) {
   return (
-    <div
-      className="oc-card"
-      style={{
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        gap: 10,
-        padding: 32,
-        color: 'var(--oc-text-muted)',
-      }}
-    >
-      <Loader2 size={20} style={{ animation: 'spin 1s linear infinite' }} />
-      <span>{message}</span>
+    <div className="oc-card oc-stack" style={{ padding: '26px 24px', gap: 18 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 12, color: 'var(--oc-text-secondary)', fontSize: '0.88rem', fontWeight: 500 }}>
+        <Loader2 size={16} color="var(--oc-accent-strong)" style={{ animation: 'spin 0.9s linear infinite', flexShrink: 0 }} />
+        <span>{message}</span>
+      </div>
+      <div style={{ display: 'grid', gap: 10 }}>
+        <div className="oc-skeleton" style={{ height: 42, width: '62%' }} />
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 10 }}>
+          <div className="oc-skeleton" style={{ height: 64 }} />
+          <div className="oc-skeleton" style={{ height: 64 }} />
+          <div className="oc-skeleton" style={{ height: 64 }} />
+        </div>
+      </div>
     </div>
   );
 }
@@ -33,7 +33,7 @@ export function EmptyState({
 }) {
   return (
     <div
-      className="oc-card"
+      className="oc-subcard"
       style={{
         textAlign: 'center',
         padding: '32px 20px',
@@ -43,11 +43,20 @@ export function EmptyState({
         gap: 10,
       }}
     >
-      <div className="oc-quick-icon" style={{ width: 52, height: 52, borderRadius: 16 }}>
+      <div className="oc-quick-icon sage" style={{ width: 48, height: 48, borderRadius: 15 }}>
         {icon}
       </div>
-      <div style={{ fontWeight: 700, fontSize: '1rem' }}>{title}</div>
-      <div style={{ fontSize: '0.85rem', color: 'var(--oc-text-muted)', maxWidth: 380 }}>
+      <div
+        style={{
+          fontFamily: 'var(--oc-font-display)',
+          fontWeight: 700,
+          fontSize: '0.96rem',
+          color: 'var(--oc-text)',
+        }}
+      >
+        {title}
+      </div>
+      <div style={{ fontSize: '0.83rem', color: 'var(--oc-text-muted)', maxWidth: 380, lineHeight: 1.55 }}>
         {description}
       </div>
       {action}

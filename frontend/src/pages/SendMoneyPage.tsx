@@ -48,6 +48,7 @@ const CHANNELS: Array<{
 export function SendMoneyPage() {
   const {
     wallet,
+    transactions,
     sendPrefill,
     clearSendPrefill,
     sendPayment,
@@ -337,34 +338,36 @@ export function SendMoneyPage() {
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 16, maxWidth: 680, width: '100%' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 16, maxWidth: 700, width: '100%' }}>
       {/* Balance strip */}
-      <div
-        className="oc-card"
-        style={{
-          background: 'linear-gradient(135deg, var(--oc-purple-700), var(--oc-purple-900))',
-          color: '#ffffff',
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          gap: 12,
-          flexWrap: 'wrap',
-        }}
-      >
+      <div className="oc-balance-strip">
         <div>
-          <div style={{ fontSize: '0.76rem', opacity: 0.85 }}>Available Offline Balance</div>
-          <div style={{ fontSize: '1.45rem', fontWeight: 800 }}>
+          <div style={{ fontSize: '0.76rem', fontWeight: 600, color: 'var(--oc-text-muted)' }}>
+            Available Offline Balance
+          </div>
+          <div className="oc-balance-strip-amount">
             {formatCurrency(wallet.available_offline_balance, wallet.currency)}
           </div>
         </div>
-        <span className="oc-pill oc-pill-light">From: {wallet.wallet_id}</span>
+        <span className="oc-hero-chip">From: {wallet.wallet_id}</span>
+      </div>
+
+      {/* Subtle 3-step flow indicator */}
+      <div className="oc-stepper" aria-label="Payment steps">
+        <span className={`oc-step-pill ${step === 'form' ? 'active' : 'done'}`}>1. Details</span>
+        <span className={`oc-step-pill ${step === 'confirm' ? 'active' : step === 'result' ? 'done' : ''}`}>
+          2. Confirm
+        </span>
+        <span className={`oc-step-pill ${step === 'result' ? 'active' : ''}`}>3. Voucher</span>
       </div>
 
       {step === 'form' && (
-        <section className="oc-card">
+        <section className="oc-card oc-card-peach">
           <div className="oc-card-header">
             <h2 className="oc-card-title">
-              <Send size={18} color="var(--oc-purple-700)" />
+              <span className="oc-card-icon-chip peach">
+                <Send size={16} />
+              </span>
               New Offline Payment
             </h2>
           </div>
@@ -383,6 +386,36 @@ export function SendMoneyPage() {
                 onChange={(e) => setReceiverWalletId(e.target.value)}
                 required
               />
+              {(() => {
+                const recentPeers = Array.from(
+                  new Set(
+                    transactions
+                      .map((tx) =>
+                        tx.sender_wallet_id === wallet.wallet_id
+                          ? tx.receiver_wallet_id
+                          : tx.sender_wallet_id
+                      )
+                      .filter((id) => id && id !== wallet.wallet_id)
+                  )
+                ).slice(0, 4);
+                if (recentPeers.length === 0) return null;
+                return (
+                  <div className="oc-chip-row" style={{ marginTop: 2 }}>
+                    <span style={{ fontSize: '0.72rem', color: 'var(--oc-text-muted)' }}>Recent:</span>
+                    {recentPeers.map((peer) => (
+                      <button
+                        key={peer}
+                        type="button"
+                        className={`oc-filter-chip ${receiverWalletId === peer ? 'active' : ''}`}
+                        style={{ padding: '4px 10px', fontSize: '0.72rem' }}
+                        onClick={() => setReceiverWalletId(peer)}
+                      >
+                        {peer}
+                      </button>
+                    ))}
+                  </div>
+                );
+              })()}
             </div>
 
             <div className="oc-field">
@@ -391,7 +424,7 @@ export function SendMoneyPage() {
               </label>
               <input
                 id="send-amount"
-                className="oc-input"
+                className="oc-input oc-input-amount"
                 type="text"
                 inputMode="decimal"
                 placeholder="0.00"
@@ -399,6 +432,18 @@ export function SendMoneyPage() {
                 onChange={(e) => setAmountInput(e.target.value)}
                 required
               />
+              <div className="oc-chip-row" style={{ marginTop: 2 }}>
+                {['50.00', '100.00', '250.00', '500.00'].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    className={`oc-filter-chip ${amountInput === preset ? 'active' : ''}`}
+                    onClick={() => setAmountInput(preset)}
+                  >
+                    {formatCurrency(preset, wallet.currency)}
+                  </button>
+                ))}
+              </div>
             </div>
 
             <div className="oc-field">
@@ -438,9 +483,11 @@ export function SendMoneyPage() {
                         resetActiveIdempotency();
                       }}
                     >
-                      <Icon size={20} color="var(--oc-purple-700)" />
+                      <span className="oc-channel-icon">
+                        <Icon size={19} />
+                      </span>
                       <span>{label}</span>
-                      <span style={{ fontSize: '0.68rem', color: 'var(--oc-text-muted)' }}>
+                      <span style={{ fontSize: '0.67rem', color: 'var(--oc-text-muted)', fontWeight: 500 }}>
                         {statusText}
                       </span>
                     </button>
@@ -462,14 +509,11 @@ export function SendMoneyPage() {
 
             {channel === TransportChannel.BLUETOOTH && (
               <div
+                className="oc-subcard"
                 style={{
-                  border: '1px solid var(--oc-border)',
-                  borderRadius: 12,
-                  padding: 12,
                   display: 'flex',
                   flexDirection: 'column',
                   gap: 10,
-                  background: 'var(--oc-purple-50)',
                 }}
               >
                 <div
@@ -481,8 +525,8 @@ export function SendMoneyPage() {
                     flexWrap: 'wrap',
                   }}
                 >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700 }}>
-                    <Bluetooth size={16} color="var(--oc-purple-700)" />
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontWeight: 700, color: 'var(--oc-navy-900)' }}>
+                    <Bluetooth size={16} color="var(--oc-periwinkle-600)" />
                     <span>Bluetooth Nearby Transfer</span>
                   </div>
                   <span
@@ -589,7 +633,7 @@ export function SendMoneyPage() {
       )}
 
       {step === 'confirm' && (
-        <section className="oc-card">
+        <section className="oc-card oc-card-lavender">
           <div className="oc-card-header">
             <h2 className="oc-card-title">Confirm Offline Payment</h2>
             <button
@@ -603,21 +647,35 @@ export function SendMoneyPage() {
           </div>
 
           <div
+            className="oc-balance-strip"
             style={{
-              background: 'var(--oc-purple-50)',
-              border: '1px solid var(--oc-border)',
-              borderRadius: 16,
-              padding: 18,
+              flexDirection: 'column',
+              alignItems: 'center',
               textAlign: 'center',
+              padding: 24,
               marginBottom: 14,
+              boxShadow: 'var(--oc-shadow-xs)',
             }}
           >
-            <div style={{ fontSize: '0.8rem', color: 'var(--oc-text-muted)' }}>Paying</div>
-            <div style={{ fontSize: '2rem', fontWeight: 800, color: 'var(--oc-purple-900)' }}>
+            <div style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--oc-text-muted)' }}>
+              Paying
+            </div>
+            <div
+              className="oc-num"
+              style={{
+                fontFamily: 'var(--oc-font-display)',
+                fontSize: '2.2rem',
+                fontWeight: 800,
+                letterSpacing: '-0.03em',
+                color: 'var(--oc-navy-950)',
+              }}
+            >
               {formatCurrency(amountInput, wallet.currency)}
             </div>
-            <div style={{ fontWeight: 600, marginTop: 4 }}>to {receiverWalletId.trim()}</div>
-            <div style={{ fontSize: '0.8rem', color: 'var(--oc-text-muted)', marginTop: 4 }}>
+            <div style={{ fontWeight: 700, color: 'var(--oc-hero-text)' }}>
+              to {receiverWalletId.trim()}
+            </div>
+            <div style={{ fontSize: '0.8rem', color: 'var(--oc-text-muted)' }}>
               Channel: {formatTransportLabel(channel)}
               {channel === TransportChannel.BLUETOOTH && selectedBleDevice
                 ? ` · Peer: ${selectedBleDevice.name?.trim() || selectedBleDevice.id}`
@@ -660,7 +718,7 @@ export function SendMoneyPage() {
       )}
 
       {step === 'result' && txResult && envelope && (
-        <section className="oc-card">
+        <section className="oc-card oc-card-mint">
           <div className="oc-card-header">
             <div className="oc-row-wrap">
               <CheckCircle2 size={22} color="var(--oc-success)" />
@@ -764,10 +822,8 @@ export function SendMoneyPage() {
           {channel === TransportChannel.BLUETOOTH && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 12, marginBottom: 16 }}>
               <div
+                className="oc-subcard"
                 style={{
-                  border: '1px solid var(--oc-border)',
-                  borderRadius: 12,
-                  padding: 14,
                   display: 'flex',
                   flexDirection: 'column',
                   gap: 10,
@@ -782,8 +838,8 @@ export function SendMoneyPage() {
                     flexWrap: 'wrap',
                   }}
                 >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700 }}>
-                    <Bluetooth size={17} color="var(--oc-purple-700)" />
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontWeight: 700, color: 'var(--oc-navy-900)' }}>
+                    <Bluetooth size={17} color="var(--oc-periwinkle-600)" />
                     <span>Bluetooth Transfer Status</span>
                   </div>
                   <span

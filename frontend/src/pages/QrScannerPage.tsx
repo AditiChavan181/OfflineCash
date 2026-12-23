@@ -242,10 +242,12 @@ export function QrScannerPage() {
   return (
     <div className="oc-two-col">
       {/* Camera Scanner Pane */}
-      <section className="oc-card">
+      <section className="oc-card oc-card-lavender">
         <div className="oc-card-header">
           <h2 className="oc-card-title">
-            <QrCode size={18} color="var(--oc-purple-700)" />
+            <span className="oc-card-icon-chip lavender">
+              <QrCode size={16} />
+            </span>
             Camera QR Scanner
           </h2>
         </div>
@@ -254,7 +256,9 @@ export function QrScannerPage() {
           <video ref={videoRef} className="oc-camera-video" playsInline muted />
           <canvas ref={canvasRef} style={{ display: 'none' }} />
           {cameraState === 'active' ? (
-            <div className="oc-camera-reticle" />
+            <div className="oc-camera-reticle">
+              <div className="oc-camera-scan-line" aria-hidden="true" />
+            </div>
           ) : (
             <div
               style={{
@@ -317,10 +321,12 @@ export function QrScannerPage() {
       </section>
 
       {/* Graceful Fallback & Validation Pane */}
-      <section className="oc-card">
+      <section className="oc-card oc-card-periwinkle">
         <div className="oc-card-header">
           <h2 className="oc-card-title">
-            <FileText size={18} color="var(--oc-purple-700)" />
+            <span className="oc-card-icon-chip">
+              <FileText size={16} />
+            </span>
             Payload Validator &amp; Fallback Import
           </h2>
         </div>
@@ -364,8 +370,10 @@ export function QrScannerPage() {
         )}
 
         {validationResult?.ok && validationResult.data.kind === 'PAYMENT_REQUEST' && (
-          <div className="oc-card" style={{ background: 'var(--oc-purple-50)' }}>
-            <div style={{ fontWeight: 700, marginBottom: 6 }}>Payment Request QR Detected</div>
+          <div className="oc-subcard" style={{ borderColor: 'var(--oc-success-border)', background: 'var(--oc-accent-soft)' }}>
+            <div style={{ fontWeight: 700, marginBottom: 6, color: 'var(--oc-text)' }}>
+              Payment Request QR Detected
+            </div>
             <div style={{ fontSize: '0.86rem', marginBottom: 10 }}>
               Recipient: <strong>{validationResult.data.wallet_id}</strong>
               {validationResult.data.amount

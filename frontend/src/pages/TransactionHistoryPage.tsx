@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Clock, Search } from 'lucide-react';
+import { Clock, Search, X } from 'lucide-react';
 import { EmptyState } from '../components/common/EmptyState';
 import { BackendHistoryListItem } from '../components/transactions/BackendHistoryListItem';
 import { TransactionListItem } from '../components/transactions/TransactionListItem';
@@ -30,10 +30,12 @@ export function TransactionHistoryPage() {
       );
     });
   }, [transactions, search, directionFilter, statusFilter]);
+
   const localTransactionIds = useMemo(
     () => new Set(transactions.map((tx) => tx.transaction_id)),
     [transactions]
   );
+
   const filteredBackendHistory = useMemo(() => {
     const q = search.trim().toLowerCase();
     return backendHistory.filter((tx) => {
@@ -55,16 +57,83 @@ export function TransactionHistoryPage() {
       );
     });
   }, [backendHistory, directionFilter, localTransactionIds, search, statusFilter]);
+
   const totalFiltered = filtered.length + filteredBackendHistory.length;
+  const hasActiveFilters = search.trim() !== '' || directionFilter !== 'ALL' || statusFilter !== 'ALL';
+
+  const clearFilters = () => {
+    setSearch('');
+    setDirectionFilter('ALL');
+    setStatusFilter('ALL');
+  };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+    <div className="oc-stack">
       <section className="oc-card">
         <div className="oc-card-header">
-          <h2 className="oc-card-title">
-            <Clock size={18} color="var(--oc-purple-700)" />
-            Transaction Ledger ({totalFiltered})
-          </h2>
+          <div>
+            <h2 className="oc-card-title">
+              <span className="oc-card-icon-chip">
+                <Clock size={15} />
+              </span>
+              Transaction Ledger ({totalFiltered})
+            </h2>
+            <p className="oc-card-subtitle">Search local offline vouchers and settled backend history</p>
+          </div>
+          {hasActiveFilters && (
+            <button type="button" className="oc-btn oc-btn-ghost oc-btn-sm" onClick={clearFilters}>
+              <X size={14} />
+              <span>Clear filters</span>
+            </button>
+          )}
+        </div>
+
+        <div className="oc-chip-row" style={{ marginBottom: 14 }}>
+          <button
+            type="button"
+            className={`oc-filter-chip ${directionFilter === 'ALL' ? 'active' : ''}`}
+            onClick={() => setDirectionFilter('ALL')}
+          >
+            All
+          </button>
+          <button
+            type="button"
+            className={`oc-filter-chip ${directionFilter === TransactionDirection.INCOMING ? 'active' : ''}`}
+            onClick={() => setDirectionFilter(TransactionDirection.INCOMING)}
+          >
+            Incoming
+          </button>
+          <button
+            type="button"
+            className={`oc-filter-chip ${directionFilter === TransactionDirection.OUTGOING ? 'active' : ''}`}
+            onClick={() => setDirectionFilter(TransactionDirection.OUTGOING)}
+          >
+            Outgoing
+          </button>
+          <button
+            type="button"
+            className={`oc-filter-chip ${statusFilter === TransactionStatus.SETTLED ? 'active' : ''}`}
+            onClick={() =>
+              setStatusFilter(
+                statusFilter === TransactionStatus.SETTLED ? 'ALL' : TransactionStatus.SETTLED
+              )
+            }
+          >
+            Settled
+          </button>
+          <button
+            type="button"
+            className={`oc-filter-chip ${statusFilter === TransactionStatus.PROVISIONAL ? 'active' : ''}`}
+            onClick={() =>
+              setStatusFilter(
+                statusFilter === TransactionStatus.PROVISIONAL
+                  ? 'ALL'
+                  : TransactionStatus.PROVISIONAL
+              )
+            }
+          >
+            Provisional
+          </button>
         </div>
 
         <div
@@ -80,14 +149,14 @@ export function TransactionHistoryPage() {
             </label>
             <div style={{ position: 'relative' }}>
               <Search
-                size={16}
+                size={15}
                 color="var(--oc-text-muted)"
-                style={{ position: 'absolute', left: 12, top: 14, pointerEvents: 'none' }}
+                style={{ position: 'absolute', left: 13, top: 14, pointerEvents: 'none' }}
               />
               <input
                 id="tx-search"
                 className="oc-input"
-                style={{ paddingLeft: 36 }}
+                style={{ paddingLeft: 38 }}
                 type="search"
                 placeholder="Wallet ID, Tx ID, note..."
                 value={search}
@@ -137,9 +206,16 @@ export function TransactionHistoryPage() {
 
       {totalFiltered === 0 ? (
         <EmptyState
-          icon={<Search size={22} />}
+          icon={<Search size={20} />}
           title="No matching transactions"
           description="Try clearing your search or status filter."
+          action={
+            hasActiveFilters ? (
+              <button type="button" className="oc-btn oc-btn-outline oc-btn-sm" onClick={clearFilters}>
+                Reset Filters
+              </button>
+            ) : undefined
+          }
         />
       ) : (
         <>

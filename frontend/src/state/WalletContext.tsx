@@ -55,8 +55,11 @@ export type AppScreen =
   | 'scan'
   | 'history'
   | 'wallet'
+  | 'analytics'
   | 'sync'
-  | 'profile';
+  | 'notifications'
+  | 'profile'
+  | 'support';
 
 export interface SendPrefill {
   receiverWalletId?: string;
@@ -592,6 +595,7 @@ export function WalletProvider({
         setSendPrefill(options.sendPrefill);
       }
       setActiveScreen(screen);
+      setSelectedTxId(null);
       setError(null);
     },
     []

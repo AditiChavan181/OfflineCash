@@ -19,7 +19,7 @@ export function QrCodeDisplay({
       width: size,
       margin: 2,
       color: {
-        dark: '#3C1269',
+        dark: '#202321',
         light: '#FFFFFF',
       },
       errorCorrectionLevel: 'M',

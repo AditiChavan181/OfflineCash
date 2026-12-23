@@ -26,9 +26,11 @@
     "@types/react-dom": "^19.0.4",
     "@vitejs/plugin-react": "^4.3.4",
     "jsdom": "^31.3.0",
+    "rollup": "npm:@rollup/wasm-node@^4.71.1",
     "typescript": "~5.7.2",
     "vite": "^6.2.0",
     "vite-plugin-pwa": "^0.21.1",
     "vitest": "^3.0.7"
-  }
+  },
+  "overrides": {}
 }

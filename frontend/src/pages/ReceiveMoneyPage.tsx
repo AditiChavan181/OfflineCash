@@ -152,25 +152,25 @@ export function ReceiveMoneyPage() {
   return (
     <div className="oc-two-col">
       {/* Personal Wallet QR Card */}
-      <section className="oc-card">
+      <section className="oc-card oc-card-mint">
         <div className="oc-card-header">
           <h2 className="oc-card-title">
-            <QrCode size={18} color="var(--oc-purple-700)" />
+            <span className="oc-card-icon-chip mint">
+              <QrCode size={16} />
+            </span>
             Your Receive QR
           </h2>
         </div>
 
         <div
+          className="oc-subcard"
           style={{
-            background: 'var(--oc-purple-50)',
-            border: '1px solid var(--oc-border)',
-            borderRadius: 12,
-            padding: '10px 12px',
             display: 'flex',
             justifyContent: 'space-between',
             alignItems: 'center',
             gap: 10,
             marginBottom: 14,
+            padding: '12px 14px',
           }}
         >
           <div style={{ minWidth: 0 }}>
@@ -244,14 +244,12 @@ export function ReceiveMoneyPage() {
           </button>
 
           <div
+            className="oc-subcard"
             style={{
               width: '100%',
-              border: '1px solid var(--oc-border)',
-              borderRadius: 12,
-              padding: 12,
               display: 'flex',
               flexDirection: 'column',
-              gap: 8,
+              gap: 9,
             }}
           >
             <div
@@ -263,8 +261,8 @@ export function ReceiveMoneyPage() {
                 flexWrap: 'wrap',
               }}
             >
-              <span style={{ fontWeight: 700, display: 'flex', alignItems: 'center', gap: 6 }}>
-                <Bluetooth size={16} color="var(--oc-purple-700)" />
+              <span style={{ fontWeight: 700, display: 'flex', alignItems: 'center', gap: 7, color: 'var(--oc-navy-900)' }}>
+                <Bluetooth size={16} color="var(--oc-periwinkle-600)" />
                 Bluetooth Nearby Receive
               </span>
               <span
@@ -333,7 +331,7 @@ export function ReceiveMoneyPage() {
       </section>
 
       {/* Incoming Provisional Receipts */}
-      <section className="oc-card">
+      <section className="oc-card oc-card-sky">
         <div className="oc-card-header">
           <h2 className="oc-card-title">Incoming Provisional Payments</h2>
           <span className="oc-badge oc-badge-warning">
@@ -364,12 +362,10 @@ export function ReceiveMoneyPage() {
               return (
                 <div
                   key={tx.transaction_id}
+                  className="oc-list-item-card"
                   style={{
-                    border: '1px solid var(--oc-border)',
-                    borderRadius: 14,
-                    padding: 14,
-                    display: 'flex',
                     flexDirection: 'column',
+                    alignItems: 'stretch',
                     gap: 10,
                   }}
                 >
@@ -382,13 +378,20 @@ export function ReceiveMoneyPage() {
                     }}
                   >
                     <div>
-                      <div style={{ fontWeight: 700 }}>{tx.sender_wallet_id}</div>
-                      <div style={{ fontSize: '0.76rem', color: 'var(--oc-text-muted)' }}>
+                      <div style={{ fontWeight: 700, color: 'var(--oc-navy-900)' }}>{tx.sender_wallet_id}</div>
+                      <div style={{ fontSize: '0.76rem', color: 'var(--oc-text-muted)', marginTop: 2 }}>
                         {formatDateTime(tx.created_at)} · {tx.description ?? tx.transaction_id}
                       </div>
                     </div>
                     <div style={{ textAlign: 'right' }}>
-                      <div style={{ fontWeight: 800, color: 'var(--oc-success)' }}>
+                      <div
+                        className="oc-num"
+                        style={{
+                          fontFamily: 'var(--oc-font-display)',
+                          fontWeight: 800,
+                          color: 'var(--oc-success)',
+                        }}
+                      >
                         +{formatCurrency(tx.amount, tx.currency)}
                       </div>
                       <StatusBadge status={tx.status} />

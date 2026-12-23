@@ -1,25 +1,53 @@
 import {
   ArrowDownLeft,
   ArrowUpRight,
+  BarChart3,
+  Bell,
   Clock,
+  HelpCircle,
   Home,
   QrCode,
   RefreshCw,
   User,
   Wallet,
 } from 'lucide-react';
+import { useNotifications } from '../../state/NotificationContext';
 import type { AppScreen } from '../../state/WalletContext';
 import { useWallet } from '../../state/WalletContext';
+import { BrandLogo } from '../common/BrandLogo';
 
-const NAV_ITEMS: Array<{ id: AppScreen; label: string; icon: typeof Home }> = [
-  { id: 'home', label: 'Home', icon: Home },
-  { id: 'send', label: 'Send Money', icon: ArrowUpRight },
-  { id: 'receive', label: 'Receive Money', icon: ArrowDownLeft },
-  { id: 'scan', label: 'Scan QR', icon: QrCode },
-  { id: 'history', label: 'History', icon: Clock },
-  { id: 'wallet', label: 'Offline Wallet', icon: Wallet },
-  { id: 'sync', label: 'Sync Centre', icon: RefreshCw },
-  { id: 'profile', label: 'Profile & Settings', icon: User },
+interface NavGroup {
+  label: string;
+  items: Array<{ id: AppScreen; label: string; icon: typeof Home }>;
+}
+
+const NAV_GROUPS: NavGroup[] = [
+  {
+    label: 'Workspace',
+    items: [
+      { id: 'home', label: 'Home', icon: Home },
+      { id: 'send', label: 'Send Money', icon: ArrowUpRight },
+      { id: 'receive', label: 'Receive Money', icon: ArrowDownLeft },
+      { id: 'scan', label: 'Scan QR', icon: QrCode },
+      { id: 'wallet', label: 'Offline Wallet', icon: Wallet },
+    ],
+  },
+  {
+    label: 'Insights',
+    items: [
+      { id: 'history', label: 'History', icon: Clock },
+      { id: 'analytics', label: 'Analytics', icon: BarChart3 },
+      { id: 'sync', label: 'Sync Centre', icon: RefreshCw },
+    ],
+  },
+  {
+    label: 'Account',
+    items: [
+      { id: 'notifications', label: 'Notifications', icon: Bell },
+      { id: 'profile', label: 'Profile & Settings', icon: User },
+      { id: 'support', label: 'Help & Support', icon: HelpCircle },
+    ],
+  },
 ];
 
 export function SidebarNav() {
@@ -32,64 +60,75 @@ export function SidebarNav() {
     backendAvailable,
     syncStatus,
   } = useWallet();
+  const { unreadCount } = useNotifications();
   const pendingCount =
     (syncStatus?.pending_sync_count ?? 0) + (syncStatus?.incoming_provisional_count ?? 0);
 
   return (
     <aside className="oc-sidebar" aria-label="Primary sidebar navigation">
       <div className="oc-sidebar-logo">
-        <img src="/icons/icon-192.svg" alt="OfflineCash logo" />
-        <div>
-          <div style={{ fontWeight: 700, fontSize: '1.05rem', letterSpacing: '-0.02em' }}>
-            OfflineCash
-          </div>
-          <div style={{ fontSize: '0.72rem', opacity: 0.78 }}>Offline-First Payments</div>
-        </div>
+        <BrandLogo variant="horizontal" size={36} subtitle="Offline-First Banking" />
       </div>
 
       <nav className="oc-sidebar-nav">
-        {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
-          const active = activeScreen === id;
-          return (
-            <button
-              key={id}
-              type="button"
-              className={`oc-nav-btn ${active ? 'active' : ''}`}
-              onClick={() => navigate(id)}
-              aria-current={active ? 'page' : undefined}
-            >
-              <Icon size={18} />
-              <span style={{ flex: 1 }}>{label}</span>
-              {id === 'sync' && pendingCount > 0 && (
-                <span
-                  style={{
-                    background: 'rgba(255,255,255,0.22)',
-                    padding: '2px 7px',
-                    borderRadius: 999,
-                    fontSize: '0.72rem',
-                    fontWeight: 700,
-                  }}
+        {NAV_GROUPS.map((group) => (
+          <div key={group.label} style={{ display: 'flex', flexDirection: 'column', gap: 1, marginBottom: 4 }}>
+            <div className="oc-sidebar-section-label">{group.label}</div>
+            {group.items.map(({ id, label, icon: Icon }) => {
+              const active = activeScreen === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  className={`oc-nav-btn ${active ? 'active' : ''}`}
+                  onClick={() => navigate(id)}
+                  aria-current={active ? 'page' : undefined}
                 >
-                  {pendingCount}
-                </span>
-              )}
-            </button>
-          );
-        })}
+                  <span className="oc-nav-icon-wrap">
+                    <Icon size={15} />
+                  </span>
+                  <span style={{ flex: 1 }}>{label}</span>
+                  {id === 'sync' && pendingCount > 0 && (
+                    <span className="oc-nav-count">{pendingCount}</span>
+                  )}
+                  {id === 'notifications' && unreadCount > 0 && (
+                    <span className="oc-nav-count sage">{unreadCount}</span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        ))}
       </nav>
 
       <div className="oc-sidebar-footer">
-        <div>
-          Internet: <strong>{isEffectivelyOnline ? 'Online' : 'Offline Mode'}</strong>
+        <div className="oc-sidebar-diag-row">
+          <span className="oc-sidebar-diag-label">
+            <span className={`oc-diag-dot ${isEffectivelyOnline ? 'ok' : 'off'}`} />
+            Internet
+          </span>
+          <strong>{isEffectivelyOnline ? 'Online' : 'Offline Mode'}</strong>
         </div>
-        <div>
-          Wallet Agent: <strong>{walletAgentAvailable ? 'Ready' : 'Offline'}</strong>
+        <div className="oc-sidebar-diag-row">
+          <span className="oc-sidebar-diag-label">
+            <span className={`oc-diag-dot ${walletAgentAvailable ? 'ok' : 'off'}`} />
+            Wallet Agent
+          </span>
+          <strong>{walletAgentAvailable ? 'Ready' : 'Offline'}</strong>
         </div>
-        <div>
-          Central Backend: <strong>{backendAvailable ? 'Reachable' : 'Unreachable'}</strong>
+        <div className="oc-sidebar-diag-row">
+          <span className="oc-sidebar-diag-label">
+            <span className={`oc-diag-dot ${backendAvailable ? 'ok' : 'off'}`} />
+            Backend
+          </span>
+          <strong>{backendAvailable ? 'Reachable' : 'Unreachable'}</strong>
         </div>
-        <div>
-          Adapter: <strong>{service.mode === 'mock' ? 'Simulated Mock' : 'FastAPI HTTP'}</strong>
+        <div
+          className="oc-sidebar-diag-row"
+          style={{ paddingTop: 6, marginTop: 2, borderTop: '1px solid var(--oc-divider)' }}
+        >
+          <span className="oc-sidebar-diag-label">Adapter</span>
+          <strong>{service.mode === 'mock' ? 'Simulated' : 'FastAPI HTTP'}</strong>
         </div>
       </div>
     </aside>

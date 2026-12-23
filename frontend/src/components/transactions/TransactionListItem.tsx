@@ -18,7 +18,7 @@ export function TransactionListItem({
     <button type="button" className="oc-tx-row" onClick={() => onSelect(tx.transaction_id)}>
       <div className="oc-tx-left">
         <div className={`oc-tx-icon ${isIncoming ? 'in' : 'out'}`}>
-          {isIncoming ? <ArrowDownLeft size={19} /> : <ArrowUpRight size={19} />}
+          {isIncoming ? <ArrowDownLeft size={18} /> : <ArrowUpRight size={18} />}
         </div>
         <div className="oc-tx-main">
           <div className="oc-tx-peer">

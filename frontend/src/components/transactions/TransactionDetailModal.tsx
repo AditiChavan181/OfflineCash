@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { useWallet } from '../../state/WalletContext';
 import { TransactionDirection, TransactionStatus, type TransactionDetail } from '../../types';
@@ -44,6 +45,17 @@ export function TransactionDetailModal() {
     };
   }, [selectedTxId, loadTransactionDetail]);
 
+  useEffect(() => {
+    if (!selectedTxId) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        closeTransactionDetail();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectedTxId, closeTransactionDetail]);
+
   if (!selectedTxId) return null;
 
   const tx = detail?.transaction;
@@ -51,7 +63,7 @@ export function TransactionDetailModal() {
     tx?.direction === TransactionDirection.INCOMING &&
     tx.status === TransactionStatus.PROVISIONAL;
 
-  return (
+  const modalContent = (
     <div
       className="oc-modal-backdrop"
       role="dialog"
@@ -80,28 +92,29 @@ export function TransactionDetailModal() {
         {tx && detail && (
           <>
             <div
-              style={{
-                background: 'var(--oc-purple-50)',
-                border: '1px solid var(--oc-border)',
-                borderRadius: 14,
-                padding: 16,
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                gap: 12,
-                flexWrap: 'wrap',
-              }}
+              className="oc-balance-strip"
+              style={{ boxShadow: 'none' }}
             >
               <div>
-                <div style={{ fontSize: '0.78rem', color: 'var(--oc-text-muted)' }}>
+                <div style={{ fontSize: '0.75rem', fontWeight: 500, color: 'var(--oc-hero-muted)' }}>
                   {tx.direction === TransactionDirection.INCOMING ? 'Incoming from' : 'Outgoing to'}
                 </div>
-                <div style={{ fontWeight: 700, fontSize: '1rem' }}>
+                <div style={{ fontWeight: 700, fontSize: '1rem', color: '#ffffff', marginTop: 2 }}>
                   {tx.direction === TransactionDirection.INCOMING
                     ? tx.sender_wallet_id
                     : tx.receiver_wallet_id}
                 </div>
-                <div style={{ fontSize: '1.35rem', fontWeight: 800, color: 'var(--oc-purple-900)', marginTop: 4 }}>
+                <div
+                  className="oc-num"
+                  style={{
+                    fontFamily: 'var(--oc-font-display)',
+                    fontSize: '1.6rem',
+                    fontWeight: 700,
+                    letterSpacing: '-0.03em',
+                    color: '#ffffff',
+                    marginTop: 4,
+                  }}
+                >
                   {formatCurrency(tx.amount, tx.currency)}
                 </div>
               </div>
@@ -112,9 +125,11 @@ export function TransactionDetailModal() {
               (tx.status === TransactionStatus.PROVISIONAL ||
                 tx.status === TransactionStatus.OFFLINE_ACCEPTED) && (
                 <div className="oc-banner oc-banner-warning">
-                  Provisional incoming funds are held separately and are{' '}
-                  <strong>not spendable offline</strong> until verified and settled during online
-                  synchronization.
+                  <div>
+                    Provisional incoming funds are held separately and are{' '}
+                    <strong>not spendable offline</strong> until verified and settled during online
+                    synchronization.
+                  </div>
                 </div>
               )}
 
@@ -154,7 +169,10 @@ export function TransactionDetailModal() {
                 <div style={{ fontSize: '0.76rem', color: 'var(--oc-text-muted)', marginBottom: 4 }}>
                   Canonical Payload Hash (SHA-256)
                 </div>
-                <div className="oc-mono" style={{ background: 'var(--oc-bg)', padding: 10, borderRadius: 10 }}>
+                <div
+                  className="oc-mono oc-subcard"
+                  style={{ padding: '10px 12px' }}
+                >
                   {tx.payload_hash}
                 </div>
               </div>
@@ -214,4 +232,8 @@ export function TransactionDetailModal() {
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined'
+    ? createPortal(modalContent, document.body)
+    : modalContent;
 }

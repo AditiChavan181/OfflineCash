@@ -1,8 +1,27 @@
 import { useState } from 'react';
-import { Lock, LogOut, RotateCcw, ShieldCheck, Smartphone, User, WifiOff } from 'lucide-react';
+import {
+  HelpCircle,
+  Lock,
+  LogOut,
+  Monitor,
+  Moon,
+  RotateCcw,
+  ShieldCheck,
+  Smartphone,
+  Sun,
+  User,
+  WifiOff,
+} from 'lucide-react';
 import { StatusBadge } from '../components/common/StatusBadge';
+import { useTheme, type ThemePreference } from '../state/ThemeContext';
 import { useWallet } from '../state/WalletContext';
 import { formatDateTime } from '../utils/format';
+
+const THEME_OPTIONS: Array<{ id: ThemePreference; label: string; icon: typeof Sun }> = [
+  { id: 'light', label: 'Light', icon: Sun },
+  { id: 'dark', label: 'Dark', icon: Moon },
+  { id: 'system', label: 'System', icon: Monitor },
+];
 
 export function ProfileSettingsPage() {
   const {
@@ -25,8 +44,10 @@ export function ProfileSettingsPage() {
     registerDevice,
     attestDevice,
     resetDemoState,
+    navigate,
     busyAction,
   } = useWallet();
+  const { preference, resolvedTheme, setPreference } = useTheme();
 
   const [deviceFeedback, setDeviceFeedback] = useState<string | null>(null);
   const [deviceError, setDeviceError] = useState<string | null>(null);
@@ -62,13 +83,15 @@ export function ProfileSettingsPage() {
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+    <div className="oc-stack">
       <div className="oc-two-col">
         {/* User & Wallet Information */}
         <section className="oc-card">
           <div className="oc-card-header">
             <h2 className="oc-card-title">
-              <User size={18} color="var(--oc-purple-700)" />
+              <span className="oc-card-icon-chip">
+                <User size={15} />
+              </span>
               Profile &amp; Wallet Information
             </h2>
             <StatusBadge status={wallet.status} />
@@ -77,19 +100,19 @@ export function ProfileSettingsPage() {
           <div className="oc-stat-grid">
             <div className="oc-stat-tile">
               <div className="oc-stat-label">Owner</div>
-              <div style={{ fontWeight: 700 }}>
+              <div style={{ fontWeight: 600, fontSize: '0.88rem' }}>
                 {authUser ? `${authUser.full_name} (${authUser.email})` : wallet.owner_id ?? 'Not set'}
               </div>
             </div>
             <div className="oc-stat-tile">
               <div className="oc-stat-label">Wallet ID</div>
-              <div className="oc-mono" style={{ fontWeight: 700 }}>
+              <div className="oc-mono" style={{ fontWeight: 600 }}>
                 {wallet.wallet_id}
               </div>
             </div>
             <div className="oc-stat-tile">
               <div className="oc-stat-label">Primary Currency</div>
-              <div style={{ fontWeight: 700 }}>{wallet.currency}</div>
+              <div style={{ fontWeight: 600 }}>{wallet.currency}</div>
             </div>
             <div className="oc-stat-tile">
               <div className="oc-stat-label">Created</div>
@@ -107,18 +130,20 @@ export function ProfileSettingsPage() {
                 disabled={busyAction !== null}
                 onClick={() => void logout()}
               >
-                <LogOut size={15} />
+                <LogOut size={14} />
                 <span>Sign Out ({authUser.role})</span>
               </button>
             </div>
           )}
         </section>
 
-        {/* Registered Device & Security Information */}
+        {/* Registered Device & Trust */}
         <section className="oc-card">
           <div className="oc-card-header">
             <h2 className="oc-card-title">
-              <Smartphone size={18} color="var(--oc-purple-700)" />
+              <span className="oc-card-icon-chip mint">
+                <Smartphone size={15} />
+              </span>
               Registered Device &amp; Trust
             </h2>
             {sessionDevice ? (
@@ -132,7 +157,9 @@ export function ProfileSettingsPage() {
 
           <div style={{ fontSize: '0.84rem', color: 'var(--oc-text-muted)', marginBottom: 12 }}>
             Wallet Device ID:{' '}
-            <strong>{localDeviceBinding?.device_id ?? wallet.device_id ?? 'Unassigned'}</strong>
+            <strong style={{ color: 'var(--oc-text)' }}>
+              {localDeviceBinding?.device_id ?? wallet.device_id ?? 'Unassigned'}
+            </strong>
             {(sessionDevice || localDeviceBinding) && (
               <div style={{ marginTop: 6 }}>
                 Key ID: <code>{sessionDevice?.kid ?? localDeviceBinding?.kid}</code>
@@ -141,7 +168,7 @@ export function ProfileSettingsPage() {
           </div>
 
           <div className="oc-banner oc-banner-info" style={{ marginBottom: 12 }}>
-            <Lock size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+            <Lock size={15} style={{ flexShrink: 0, marginTop: 2 }} />
             <span>
               <strong>Security Boundary:</strong> Private signing keys are never stored in{' '}
               <code>localStorage</code> or sent to the backend. In HTTP mode, Ed25519 keys remain
@@ -155,7 +182,7 @@ export function ProfileSettingsPage() {
             disabled={busyAction !== null}
             onClick={() => void handleRegisterAndAttest()}
           >
-            <ShieldCheck size={16} />
+            <ShieldCheck size={15} />
             <span>
               {isHttpMode
                 ? 'Provision & Attest Local Device Key'
@@ -182,24 +209,52 @@ export function ProfileSettingsPage() {
           <h2 className="oc-card-title">Application Settings</h2>
         </div>
 
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          <div
-            style={{
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              gap: 12,
-              flexWrap: 'wrap',
-              paddingBottom: 12,
-              borderBottom: '1px solid var(--oc-border)',
-            }}
-          >
+        <div style={{ display: 'flex', flexDirection: 'column' }}>
+          {/* Appearance / Theme */}
+          <div className="oc-setting-row">
             <div>
-              <div style={{ fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6 }}>
-                <WifiOff size={16} color="var(--oc-purple-700)" />
+              <div style={{ fontWeight: 600, color: 'var(--oc-text)' }}>Appearance</div>
+              <div style={{ fontSize: '0.8rem', color: 'var(--oc-text-muted)', marginTop: 3 }}>
+                Choose Light, Dark, or follow your system preference (currently{' '}
+                <strong>{resolvedTheme}</strong>).
+              </div>
+            </div>
+            <div className="oc-segmented cols-3" role="radiogroup" aria-label="Color theme" style={{ minWidth: 256 }}>
+              {THEME_OPTIONS.map(({ id, label, icon: Icon }) => {
+                const active = preference === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    className={`oc-segmented-btn ${active ? 'active' : ''}`}
+                    onClick={() => setPreference(id)}
+                  >
+                    <Icon size={14} />
+                    <span>{label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Offline Simulation */}
+          <div className="oc-setting-row">
+            <div>
+              <div
+                style={{
+                  fontWeight: 600,
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 7,
+                  color: 'var(--oc-text)',
+                }}
+              >
+                <WifiOff size={15} color="var(--oc-accent-strong)" />
                 Simulate Offline Mode
               </div>
-              <div style={{ fontSize: '0.8rem', color: 'var(--oc-text-muted)' }}>
+              <div style={{ fontSize: '0.8rem', color: 'var(--oc-text-muted)', marginTop: 3 }}>
                 Verified internet: <strong>{internetOnline ? 'online' : 'offline'}</strong> (browser
                 signal: {browserOnline ? 'online' : 'offline'}), Wallet Agent:{' '}
                 <strong>{walletAgentAvailable ? 'ready' : 'unavailable'}</strong>, Backend:{' '}
@@ -227,18 +282,11 @@ export function ProfileSettingsPage() {
             </div>
           </div>
 
-          <div
-            style={{
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              gap: 12,
-              flexWrap: 'wrap',
-            }}
-          >
+          {/* Adapter Mode */}
+          <div className="oc-setting-row">
             <div>
-              <div style={{ fontWeight: 600 }}>Service Adapter Mode</div>
-              <div style={{ fontSize: '0.8rem', color: 'var(--oc-text-muted)' }}>
+              <div style={{ fontWeight: 600, color: 'var(--oc-text)' }}>Service Adapter Mode</div>
+              <div style={{ fontSize: '0.8rem', color: 'var(--oc-text-muted)', marginTop: 3 }}>
                 Configured via <code>VITE_API_MODE</code>: <strong>{service.mode}</strong>
               </div>
             </div>
@@ -249,10 +297,38 @@ export function ProfileSettingsPage() {
                 disabled={busyAction !== null}
                 onClick={() => void resetDemoState()}
               >
-                <RotateCcw size={15} />
+                <RotateCcw size={14} />
                 <span>Reset Prototype Demo Data</span>
               </button>
             )}
+          </div>
+
+          {/* Support shortcut */}
+          <div className="oc-setting-row">
+            <div>
+              <div
+                style={{
+                  fontWeight: 600,
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 7,
+                  color: 'var(--oc-text)',
+                }}
+              >
+                <HelpCircle size={15} color="var(--oc-accent-strong)" />
+                Help &amp; Support
+              </div>
+              <div style={{ fontSize: '0.8rem', color: 'var(--oc-text-muted)', marginTop: 3 }}>
+                FAQs, offline security guide, and transport compatibility matrix.
+              </div>
+            </div>
+            <button
+              type="button"
+              className="oc-btn oc-btn-outline oc-btn-sm"
+              onClick={() => navigate('support')}
+            >
+              Open Help
+            </button>
           </div>
         </div>
       </section>

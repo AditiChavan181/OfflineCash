@@ -64,68 +64,82 @@ export function SyncCentrePage() {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      <section className="oc-card">
-        <div className="oc-card-header">
-          <h2 className="oc-card-title">
-            <RefreshCw size={18} color="var(--oc-purple-700)" />
-            Synchronization Overview
-          </h2>
+      <section className="oc-hero-card oc-hero-mint-sky" aria-label="Synchronization overview">
+        <div className="oc-hero-top-row">
+          <span className="oc-hero-chip">
+            <RefreshCw size={14} color="var(--oc-periwinkle-600)" />
+            <span>Synchronization Overview</span>
+          </span>
           <span
             className={`oc-pill ${isEffectivelyOnline ? 'oc-pill-online' : 'oc-pill-offline'}`}
           >
+            <span className="oc-dot" aria-hidden="true" />
             {isEffectivelyOnline ? 'Ready to Sync' : 'Offline — Queued Locally'}
           </span>
         </div>
 
-        <div className="oc-stat-grid" style={{ marginBottom: 16 }}>
-          <div className="oc-stat-tile">
-            <div className="oc-stat-label">Last Sync Time</div>
-            <div style={{ fontWeight: 700, fontSize: '0.88rem' }}>
+        <div className="oc-stat-grid">
+          <div className="oc-hero-submetric">
+            <div className="oc-hero-submetric-label">Last Sync Time</div>
+            <div style={{ fontWeight: 600, fontSize: '0.88rem', color: 'var(--oc-hero-text)' }}>
               {syncStatus?.last_sync_at
                 ? formatDateTime(syncStatus.last_sync_at)
                 : 'Not synced yet'}
             </div>
           </div>
-          <div className="oc-stat-tile">
-            <div className="oc-stat-label">Pending Sync</div>
-            <div className="oc-stat-value">
+          <div className="oc-hero-submetric">
+            <div className="oc-hero-submetric-label">Pending Sync</div>
+            <div className="oc-hero-submetric-val" style={{ fontSize: '1.22rem' }}>
               {(syncStatus?.pending_sync_count ?? 0) + (syncStatus?.submitted_count ?? 0)}
             </div>
           </div>
-          <div className="oc-stat-tile">
-            <div className="oc-stat-label">Failed Sync</div>
-            <div className="oc-stat-value">{syncStatus?.failed_sync_count ?? 0}</div>
+          <div className="oc-hero-submetric">
+            <div className="oc-hero-submetric-label">Failed Sync</div>
+            <div className="oc-hero-submetric-val" style={{ fontSize: '1.22rem' }}>
+              {syncStatus?.failed_sync_count ?? 0}
+            </div>
           </div>
-          <div className="oc-stat-tile">
-            <div className="oc-stat-label">Disputed</div>
-            <div className="oc-stat-value">{syncStatus?.disputed_count ?? 0}</div>
+          <div className="oc-hero-submetric">
+            <div className="oc-hero-submetric-label">Disputed</div>
+            <div className="oc-hero-submetric-val" style={{ fontSize: '1.22rem' }}>
+              {syncStatus?.disputed_count ?? 0}
+            </div>
           </div>
-          <div className="oc-stat-tile">
-            <div className="oc-stat-label">Pending Delivery</div>
-            <div className="oc-stat-value">{syncStatus?.pending_delivery_count ?? 0}</div>
+          <div className="oc-hero-submetric">
+            <div className="oc-hero-submetric-label">Pending Delivery</div>
+            <div className="oc-hero-submetric-val" style={{ fontSize: '1.22rem' }}>
+              {syncStatus?.pending_delivery_count ?? 0}
+            </div>
           </div>
-          <div className="oc-stat-tile">
-            <div className="oc-stat-label">Provisional / Unsettled</div>
-            <div className="oc-stat-value">{syncStatus?.incoming_provisional_count ?? 0}</div>
+          <div className="oc-hero-submetric">
+            <div className="oc-hero-submetric-label">Provisional / Unsettled</div>
+            <div className="oc-hero-submetric-val" style={{ fontSize: '1.22rem' }}>
+              {syncStatus?.incoming_provisional_count ?? 0}
+            </div>
           </div>
-          <div className="oc-stat-tile">
-            <div className="oc-stat-label">Awaiting Settlement</div>
-            <div className="oc-stat-value">{syncStatus?.awaiting_validation_count ?? 0}</div>
+          <div className="oc-hero-submetric">
+            <div className="oc-hero-submetric-label">Awaiting Settlement</div>
+            <div className="oc-hero-submetric-val" style={{ fontSize: '1.22rem' }}>
+              {syncStatus?.awaiting_validation_count ?? 0}
+            </div>
           </div>
         </div>
 
         <div
           className="oc-row-wrap"
-          style={{ marginBottom: 14, gap: 8, fontSize: '0.78rem' }}
+          style={{ gap: 8, fontSize: '0.78rem' }}
           aria-label="Connectivity diagnostics"
         >
           <span className={`oc-pill ${internetOnline && isEffectivelyOnline ? 'oc-pill-online' : 'oc-pill-offline'}`}>
+            <span className="oc-dot" aria-hidden="true" />
             Internet: {isEffectivelyOnline ? 'Online' : 'Offline'}
           </span>
           <span className={`oc-pill ${walletAgentAvailable ? 'oc-pill-online' : 'oc-pill-offline'}`}>
+            <span className="oc-dot" aria-hidden="true" />
             Local Wallet Agent: {walletAgentAvailable ? 'Available' : 'Unavailable'}
           </span>
           <span className={`oc-pill ${backendAvailable ? 'oc-pill-online' : 'oc-pill-offline'}`}>
+            <span className="oc-dot" aria-hidden="true" />
             Central Backend: {backendAvailable ? 'Reachable' : 'Unreachable'}
           </span>
           <button
@@ -166,14 +180,14 @@ export function SyncCentrePage() {
         </div>
 
         {syncMessage && (
-          <div className="oc-banner oc-banner-success" style={{ marginTop: 14 }}>
+          <div className="oc-banner oc-banner-success">
             <CheckCircle2 size={17} style={{ flexShrink: 0, marginTop: 2 }} />
             <span>{syncMessage}</span>
           </div>
         )}
 
         {syncError && (
-          <div className="oc-banner oc-banner-danger" role="alert" style={{ marginTop: 14 }}>
+          <div className="oc-banner oc-banner-danger" role="alert">
             {syncError}
           </div>
         )}
@@ -183,7 +197,7 @@ export function SyncCentrePage() {
       {(lastRecoveryReport || lastSyncResponse) && (
         <div className="oc-two-col">
           {lastSyncResponse && (
-            <section className="oc-card">
+            <section className="oc-card oc-card-mint">
               <div className="oc-card-header">
                 <h2 className="oc-card-title">Last Sync Batch</h2>
                 <span className="oc-badge oc-badge-success">{lastSyncResponse.batch_id}</span>
@@ -203,7 +217,7 @@ export function SyncCentrePage() {
           )}
 
           {lastRecoveryReport && (
-            <section className="oc-card">
+            <section className="oc-card oc-card-sky">
               <div className="oc-card-header">
                 <h2 className="oc-card-title">Recovery Report</h2>
                 <span
@@ -233,10 +247,12 @@ export function SyncCentrePage() {
 
       {/* Persistent Retry Queue */}
       {flaggedTransactions.length > 0 && (
-        <section className="oc-card">
+        <section className="oc-card oc-card-blush">
           <div className="oc-card-header">
             <h2 className="oc-card-title">
-              <ShieldAlert size={18} color="var(--oc-danger)" />
+              <span className="oc-card-icon-chip rose">
+                <ShieldAlert size={16} />
+              </span>
               Rejected &amp; Disputed Transactions ({flaggedTransactions.length})
             </h2>
           </div>
@@ -244,16 +260,7 @@ export function SyncCentrePage() {
             {flaggedTransactions.map((tx) => (
               <div
                 key={tx.transaction_id}
-                style={{
-                  border: '1px solid var(--oc-border)',
-                  borderRadius: 14,
-                  padding: 13,
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  gap: 12,
-                  flexWrap: 'wrap',
-                }}
+                className="oc-list-item-card"
               >
                 <div>
                   <div className="oc-row-wrap" style={{ gap: 8 }}>
@@ -278,7 +285,7 @@ export function SyncCentrePage() {
       )}
 
       {/* Persistent Retry Queue */}
-      <section className="oc-card">
+      <section className="oc-card oc-card-periwinkle">
         <div className="oc-card-header">
           <h2 className="oc-card-title">Synchronization &amp; Retry Queue ({queueItems.length})</h2>
         </div>
@@ -294,16 +301,7 @@ export function SyncCentrePage() {
             {queueItems.map((item, idx) => (
               <div
                 key={item.queue_id ?? `${item.transaction_id}-${idx}`}
-                style={{
-                  border: '1px solid var(--oc-border)',
-                  borderRadius: 14,
-                  padding: 13,
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  gap: 12,
-                  flexWrap: 'wrap',
-                }}
+                className="oc-list-item-card"
               >
                 <div>
                   <div className="oc-row-wrap" style={{ gap: 8 }}>

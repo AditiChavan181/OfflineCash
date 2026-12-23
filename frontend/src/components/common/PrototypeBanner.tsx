@@ -6,7 +6,7 @@ export function PrototypeBanner({ mode }: { mode: AdapterMode }) {
 
   return (
     <div className="oc-banner oc-banner-proto" role="note">
-      <Info size={18} style={{ flexShrink: 0, marginTop: 2 }} />
+      <Info size={16} style={{ flexShrink: 0, marginTop: 2 }} />
       <div>
         <strong>Simulated Prototype Data:</strong> Using <code>MockOfflineCashAdapter</code> for
         frontend development. Shown balances and transactions are <strong>not real bank funds</strong>
