@@ -824,9 +824,10 @@ export function WalletProvider({
           idempotency_key: `otx-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
           note: note || null,
         });
+        await refreshAll();
       });
     },
-    [httpAdapter, runAction, wallet?.currency, walletId]
+    [httpAdapter, refreshAll, runAction, wallet?.currency, walletId]
   );
 
   const executeSynchronize = useCallback(

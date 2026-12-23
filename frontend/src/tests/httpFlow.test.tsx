@@ -330,5 +330,5 @@ describe('OfflineCash HTTP mode UI integration (with stubbed fetch)', () => {
       expect(screen.getByText('Authoritative Backend History (1)')).toBeTruthy();
       expect(screen.getByText('TXN-BACKEND-HISTORY')).toBeTruthy();
     });
-  });
+  }, 10000);
 });

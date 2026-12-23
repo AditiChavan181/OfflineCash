@@ -2,10 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Camera, CameraOff, CheckCircle2, FileText, QrCode, ShieldAlert } from 'lucide-react';
 import { StatusBadge } from '../components/common/StatusBadge';
 import { useWallet } from '../state/WalletContext';
-import {
-  TransportChannel,
-  type IncomingTransactionResult,
-} from '../types';
+import type { IncomingTransactionResult } from '../types';
 import { formatCurrency } from '../utils/money';
 import { parseAndValidateQrPayload, type ParsedQrScanResult } from '../utils/payloadValidation';
 import { decodeQrImageData } from '../utils/qrDecoder';
@@ -17,7 +14,7 @@ interface BarcodeDetectorLike {
 }
 
 export function QrScannerPage() {
-  const { wallet, ingestIncomingPayload, navigate, busyAction } = useWallet();
+  const { ingestIncomingPayload, navigate, busyAction } = useWallet();
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -206,28 +203,6 @@ export function QrScannerPage() {
     setValidationResult(parseAndValidateQrPayload(rawInput));
   };
 
-  const handleLoadSampleVoucher = () => {
-    if (!wallet) return;
-    const sample = {
-      transaction_id: `TXN_QR_SAMPLE_${Date.now().toString(36).toUpperCase()}`,
-      sender_wallet_id: 'WALLET_MEERA',
-      receiver_wallet_id: wallet.wallet_id,
-      amount: '180.00',
-      currency: wallet.currency,
-      description: 'Sample QR voucher (simulated)',
-      signature: 'SIMULATED_QR_ED25519_SIG',
-      signer_device_id: 'DEV_MEERA',
-      created_at: new Date().toISOString(),
-      expires_at: new Date(Date.now() + 24 * 3600 * 1000).toISOString(),
-      channel: TransportChannel.QR,
-    };
-    const json = JSON.stringify(sample, null, 2);
-    setRawInput(json);
-    setIngestResult(null);
-    setSubmitError(null);
-    setValidationResult(parseAndValidateQrPayload(json));
-  };
-
   const handleAcceptIncoming = async () => {
     if (!validationResult?.ok || validationResult.data.kind !== 'INCOMING_TRANSACTION') return;
     setSubmitError(null);
@@ -352,13 +327,6 @@ export function QrScannerPage() {
               onClick={handleValidateManual}
             >
               Validate Payload
-            </button>
-            <button
-              type="button"
-              className="oc-btn oc-btn-secondary"
-              onClick={handleLoadSampleVoucher}
-            >
-              Load Sample Incoming QR
             </button>
           </div>
         </div>

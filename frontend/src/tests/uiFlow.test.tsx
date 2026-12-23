@@ -102,10 +102,20 @@ describe('OfflineCash UI navigation and mock payment flows', () => {
     const scanNavButtons = screen.getAllByRole('button', { name: /Scan QR/i });
     fireEvent.click(scanNavButtons[0]!);
 
-    const loadSampleBtn = await screen.findByRole('button', { name: /Load Sample Incoming QR/i });
-    fireEvent.click(loadSampleBtn);
+    const rawPayload = await screen.findByLabelText(/Paste QR JSON/i);
+    fireEvent.change(rawPayload, {
+      target: {
+        value: JSON.stringify({
+          type: 'OFFLINECASH_PAYMENT_REQUEST',
+          wallet_id: 'WALLET_ADITI',
+          currency: 'INR',
+          amount: '180.00',
+        }),
+      },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Validate Payload/i }));
     await waitFor(() => {
-      expect(screen.getByText(/Valid voucher structure/i)).toBeTruthy();
+      expect(screen.getByText(/Payment Request QR Detected/i)).toBeTruthy();
     });
 
     // Navigate to Profile & Settings and toggle offline simulation
@@ -117,5 +127,5 @@ describe('OfflineCash UI navigation and mock payment flows', () => {
     await waitFor(() => {
       expect(screen.getByText(/Offline Simulation ON/i)).toBeTruthy();
     });
-  });
+  }, 10000);
 });

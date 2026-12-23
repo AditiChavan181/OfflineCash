@@ -32,7 +32,7 @@ import {
 import { formatTransportLabel } from '../utils/format';
 import { compareDecimals, formatCurrency, fromMinorUnits, toMinorUnits } from '../utils/money';
 
-type SendStep = 'form' | 'confirm' | 'result';
+type SendStep = 'form' | 'confirm' | 'result' | 'onlineResult';
 
 const CHANNELS: Array<{
   id: TransportChannel;
@@ -54,6 +54,11 @@ export function SendMoneyPage() {
     sendPayment,
     prepareEnvelope,
     getSmsPayload,
+    sendOnlineTransfer,
+    backendBalance,
+    isHttpMode,
+    isEffectivelyOnline,
+    backendAvailable,
     service,
     refreshAll,
     busyAction,
@@ -65,6 +70,7 @@ export function SendMoneyPage() {
   const [amountInput, setAmountInput] = useState(sendPrefill?.amount ?? '');
   const [description, setDescription] = useState(sendPrefill?.description ?? '');
   const [channel, setChannel] = useState<TransportChannel>(TransportChannel.QR);
+  const [transferMode, setTransferMode] = useState<'offline' | 'online'>('offline');
 
   const [validationError, setValidationError] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -239,11 +245,24 @@ export function SendMoneyPage() {
       return;
     }
 
-    if (compareDecimals(normalizedAmount, wallet.available_offline_balance) > 0) {
-      setValidationError(
-        `Insufficient offline balance. Available: ${formatCurrency(wallet.available_offline_balance, wallet.currency)}.`
-      );
-      return;
+    if (transferMode === 'offline') {
+      if (compareDecimals(normalizedAmount, wallet.available_offline_balance) > 0) {
+        setValidationError(
+          `Insufficient offline balance. Available: ${formatCurrency(wallet.available_offline_balance, wallet.currency)}.`
+        );
+        return;
+      }
+    } else if (backendBalance) {
+      const minor = toMinorUnits(normalizedAmount);
+      if (minor > backendBalance.available_minor) {
+        setValidationError(
+          `Insufficient authoritative balance. Available: ${formatCurrency(
+            fromMinorUnits(backendBalance.available_minor),
+            backendBalance.currency
+          )}.`
+        );
+        return;
+      }
     }
 
     setAmountInput(normalizedAmount);
@@ -254,6 +273,19 @@ export function SendMoneyPage() {
     setSubmitError(null);
     setQrFallbackEnvelope(null);
     try {
+      if (transferMode === 'online') {
+        if (!isHttpMode) {
+          throw new Error('Online settlement requires HTTP mode and a reachable central backend.');
+        }
+        if (!isEffectivelyOnline || !backendAvailable) {
+          throw new Error('Online settlement requires verified internet and backend connectivity.');
+        }
+        const minor = toMinorUnits(amountInput);
+        await sendOnlineTransfer(receiverWalletId.trim(), minor, description.trim() || undefined);
+        setStep('onlineResult');
+        return;
+      }
+
       const stableIdemp =
         activeIdempotencyKeyRef.current ??
         `idemp-send-${typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36)}`;
@@ -309,6 +341,7 @@ export function SendMoneyPage() {
   const handleReset = () => {
     bleAbortRef.current?.abort();
     setStep('form');
+    setTransferMode('offline');
     setReceiverWalletId('');
     setAmountInput('');
     setDescription('');
@@ -355,10 +388,12 @@ export function SendMoneyPage() {
       {/* Subtle 3-step flow indicator */}
       <div className="oc-stepper" aria-label="Payment steps">
         <span className={`oc-step-pill ${step === 'form' ? 'active' : 'done'}`}>1. Details</span>
-        <span className={`oc-step-pill ${step === 'confirm' ? 'active' : step === 'result' ? 'done' : ''}`}>
+        <span className={`oc-step-pill ${step === 'confirm' ? 'active' : step === 'result' || step === 'onlineResult' ? 'done' : ''}`}>
           2. Confirm
         </span>
-        <span className={`oc-step-pill ${step === 'result' ? 'active' : ''}`}>3. Voucher</span>
+        <span className={`oc-step-pill ${step === 'result' || step === 'onlineResult' ? 'active' : ''}`}>
+          3. {transferMode === 'online' ? 'Settlement' : 'Voucher'}
+        </span>
       </div>
 
       {step === 'form' && (
@@ -373,6 +408,47 @@ export function SendMoneyPage() {
           </div>
 
           <form className="oc-form" onSubmit={validateAndProceed} noValidate>
+            <div className="oc-field">
+              <span className="oc-label">Transfer Mode</span>
+              <div className="oc-segmented" style={{ maxWidth: 360 }}>
+                <button
+                  type="button"
+                  className={`oc-segmented-btn ${transferMode === 'offline' ? 'active' : ''}`}
+                  onClick={() => {
+                    setTransferMode('offline');
+                    setValidationError(null);
+                  }}
+                >
+                  Offline Voucher
+                </button>
+                <button
+                  type="button"
+                  className={`oc-segmented-btn ${transferMode === 'online' ? 'active' : ''}`}
+                  onClick={() => {
+                    setTransferMode('online');
+                    setValidationError(null);
+                  }}
+                  disabled={!isHttpMode}
+                >
+                  Online Settlement
+                </button>
+              </div>
+              {transferMode === 'online' && (
+                <div className="oc-banner oc-banner-info" style={{ marginTop: 8 }}>
+                  Uses the authoritative backend ledger
+                  {backendBalance
+                    ? ` (available ${formatCurrency(
+                        fromMinorUnits(backendBalance.available_minor),
+                        backendBalance.currency
+                      )})`
+                    : ''}.
+                  {!isEffectivelyOnline || !backendAvailable
+                    ? ' Currently unavailable because internet or backend connectivity is not verified.'
+                    : ''}
+                </div>
+              )}
+            </div>
+
             <div className="oc-field">
               <label className="oc-label" htmlFor="send-recipient">
                 Recipient Wallet ID
@@ -685,8 +761,9 @@ export function SendMoneyPage() {
           </div>
 
           <div className="oc-banner oc-banner-info" style={{ marginBottom: 14 }}>
-            Confirming reserves this amount from your active offline allowance and creates a signed
-            offline voucher. Final settlement occurs when synchronized with the backend.
+            {transferMode === 'online'
+              ? 'Confirming submits an authoritative online ledger transfer. The result will be settled by the backend.'
+              : 'Confirming reserves this amount from your active offline allowance and creates a signed offline voucher. Final settlement occurs when synchronized with the backend.'}
           </div>
 
           {submitError && (
@@ -711,7 +788,45 @@ export function SendMoneyPage() {
               disabled={busyAction === 'send'}
               onClick={() => void handleConfirmSend()}
             >
-              {busyAction === 'send' ? 'Signing Voucher...' : 'Confirm & Sign Payment'}
+              {busyAction === 'send'
+                ? transferMode === 'online'
+                  ? 'Submitting Transfer...'
+                  : 'Signing Voucher...'
+                : transferMode === 'online'
+                  ? 'Confirm & Submit Online'
+                  : 'Confirm & Sign Payment'}
+            </button>
+          </div>
+        </section>
+      )}
+
+      {step === 'onlineResult' && (
+        <section className="oc-card oc-card-mint">
+          <div className="oc-card-header">
+            <div className="oc-row-wrap">
+              <CheckCircle2 size={22} color="var(--oc-success)" />
+              <h2 className="oc-card-title">Online Transfer Submitted</h2>
+            </div>
+          </div>
+          <div className="oc-banner oc-banner-success" style={{ marginBottom: 14 }}>
+            The central backend accepted the transfer. Authoritative wallet balances and history have been refreshed.
+          </div>
+          <div className="oc-stat-grid" style={{ marginBottom: 16 }}>
+            <div className="oc-stat-tile">
+              <div className="oc-stat-label">Amount</div>
+              <div className="oc-stat-value">{formatCurrency(amountInput, wallet.currency)}</div>
+            </div>
+            <div className="oc-stat-tile">
+              <div className="oc-stat-label">Recipient</div>
+              <div className="oc-mono">{receiverWalletId.trim()}</div>
+            </div>
+          </div>
+          <div className="oc-row-wrap">
+            <button type="button" className="oc-btn oc-btn-primary" onClick={handleReset}>
+              Send Another Payment
+            </button>
+            <button type="button" className="oc-btn oc-btn-secondary" onClick={() => navigate('history')}>
+              View Transaction History
             </button>
           </div>
         </section>
